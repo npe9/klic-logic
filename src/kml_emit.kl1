@@ -8,8 +8,10 @@ emit(Expr, Out, Tail) :- true |
 emit_program(program(Label,Entries), Out, Tail) :- true |
     term:text(":- module kml_program.\n\nrun(R) :- true | entry(", Out, A),
     A = [puttq(Label)|B],
-    term:text(",[],store(0,[]),_,R).\n\n", B, C),
-    emit_entries(Entries, C, Tail).
+    term:text(",[],store(0,[]),_,R).\nrun_state(R,S) :- true | entry(", B, C),
+    C = [puttq(Label)|D],
+    term:text(",[],store(0,[]),S,R).\n\n", D, E),
+    emit_entries(Entries, E, Tail).
 
 emit_entries([], Out, Tail) :- true | Out = Tail.
 emit_entries([entry(Label,Op)|Rest], Out, Tail) :- functor(Op,F,Arity) |

@@ -8,11 +8,15 @@ datatype ot_object('a) =
   | TypeObject(hol_type)
   | VariableObject(string,hol_type)
   | ConstantObject(string)
-  | EqualityFunction
-  | EqualityApplied(hol_term)
+  | EqualityFunction(hol_type)
+  | EqualityApplied(hol_type,hol_term)
   | TermObject(hol_term)
   | ListObject(ot_list(ot_object('a)))
   | ProofObject('a);;
+datatype ot_dictionary('a) =
+    EmptyDictionary
+  | DictionaryEntry(exact_int,ot_object('a),ot_dictionary('a));;
+datatype ot_lookup('a) = DictionaryMatch(ot_object('a),ot_dictionary('a));;
 datatype ot_result = OtVerified | OtInvalid(exact_int);;
 
 signature OPENTHEORY = sig
@@ -46,11 +50,23 @@ structure OpenTheory :> OPENTHEORY = struct
             | _ -> Rejected)
         | _ -> Rejected;;
 
+    local has_type = fun t -> fun x ->
+        match Hol.type_of (Equal(Free("type",t),x)) with
+        | Accepted(_) -> true
+        | Rejected -> false;;
+
     local apply = fun f -> fun x ->
         match f with
-        | TermObject(term) -> Accepted(TermObject(Apply(term,x)))
-        | EqualityFunction -> Accepted(EqualityApplied(x))
-        | EqualityApplied(left) -> Accepted(TermObject(Equal(left,x)))
+        | TermObject(term) ->
+            (let result = Apply(term,x) in match Hol.type_of result with
+                | Accepted(_) -> Accepted(TermObject(result))
+                | Rejected -> Rejected)
+        | EqualityFunction(t) -> (match has_type t x with
+            | true -> Accepted(EqualityApplied(t,x))
+            | false -> Rejected)
+        | EqualityApplied(t,left) -> (match has_type t x with
+            | true -> Accepted(TermObject(Equal(left,x)))
+            | false -> Rejected)
         | _ -> Rejected;;
 
     local type_step = fun command -> fun stack ->
@@ -83,7 +99,7 @@ structure OpenTheory :> OPENTHEORY = struct
             | OtCons(TypeObject(Arrow(a,Arrow(b,Bool))),OtCons(ConstantObject("="),tail)) ->
                 (* Use the kernel's own type equality via the type of an equality. *)
                 (match Hol.type_of (Equal(Free("a",a),Free("b",b))) with
-                    | Accepted(_) -> Accepted(OtCons(EqualityFunction,tail))
+                    | Accepted(_) -> Accepted(OtCons(EqualityFunction(a),tail))
                     | Rejected -> Rejected)
             | _ -> Rejected)
         | "appTerm" -> (match stack with
@@ -120,8 +136,29 @@ structure OpenTheory :> OPENTHEORY = struct
         | "cons" -> (match stack with
             | OtCons(ListObject(xs),OtCons(x,rest)) -> Accepted(OtCons(ListObject(OtCons(x,xs)),rest))
             | _ -> Rejected)
+        | "hdTl" -> (match stack with
+            | OtCons(ListObject(OtCons(x,xs)),rest) -> Accepted(OtCons(ListObject(xs),OtCons(x,rest)))
+            | _ -> Rejected)
         | "pop" -> (match stack with OtCons(_,rest) -> Accepted(rest) | _ -> Rejected)
         | _ -> Rejected;;
+
+    local take_entry =
+        let rec take key = fun dictionary ->
+            match dictionary with
+            | EmptyDictionary -> Rejected
+            | DictionaryEntry(id,obj,rest) ->
+                (match key - id with
+                | 0 -> Accepted(DictionaryMatch(obj,rest))
+                | _ -> (match take key rest with
+                    | Rejected -> Rejected
+                    | Accepted(DictionaryMatch(found,remaining)) ->
+                        Accepted(DictionaryMatch(found,DictionaryEntry(id,obj,remaining)))))
+        in take;;
+
+    local save_entry = fun key -> fun obj -> fun dictionary ->
+        match take_entry key dictionary with
+        | Rejected -> DictionaryEntry(key,obj,dictionary)
+        | Accepted(DictionaryMatch(_,rest)) -> DictionaryEntry(key,obj,rest);;
 
     local hypotheses =
         let rec convert objects = match objects with
@@ -141,16 +178,31 @@ structure OpenTheory :> OPENTHEORY = struct
         | _ -> Rejected;;
 
     local execute =
-        let rec run tokens = fun stack -> fun line -> fun seen ->
+        let rec run tokens = fun stack -> fun dictionary -> fun line -> fun seen ->
             let after = fun result -> fun tail -> match result with
-                | Accepted(next) -> run tail next (line + 1) seen
+                | Accepted(next) -> run tail next dictionary (line + 1) seen
                 | Rejected -> OtInvalid(line)
             in match tokens with
             | OtEnd -> (match stack with OtNil -> (match seen with true -> OtVerified | false -> OtInvalid(line)) | _ -> OtInvalid(line))
-            | OtToken(OtName(n),tail) -> run tail (OtCons(NameObject(n),stack)) (line + 1) seen
-            | OtToken(OtNumber(n),tail) -> run tail (OtCons(NumberObject(n),stack)) (line + 1) seen
+            | OtToken(OtName(n),tail) -> run tail (OtCons(NameObject(n),stack)) dictionary (line + 1) seen
+            | OtToken(OtNumber(n),tail) -> run tail (OtCons(NumberObject(n),stack)) dictionary (line + 1) seen
+            | OtToken(OtCommand("def"),tail) -> (match stack with
+                | OtCons(NumberObject(key),OtCons(obj,rest)) ->
+                    run tail (OtCons(obj,rest)) (save_entry key obj dictionary) (line + 1) seen
+                | _ -> OtInvalid(line))
+            | OtToken(OtCommand("ref"),tail) -> (match stack with
+                | OtCons(NumberObject(key),rest) -> (match take_entry key dictionary with
+                    | Accepted(DictionaryMatch(obj,_)) -> after (Accepted(OtCons(obj,rest))) tail
+                    | Rejected -> OtInvalid(line))
+                | _ -> OtInvalid(line))
+            | OtToken(OtCommand("remove"),tail) -> (match stack with
+                | OtCons(NumberObject(key),rest) -> (match take_entry key dictionary with
+                    | Accepted(DictionaryMatch(obj,remaining)) ->
+                        run tail (OtCons(obj,rest)) remaining (line + 1) seen
+                    | Rejected -> OtInvalid(line))
+                | _ -> OtInvalid(line))
             | OtToken(OtCommand("thm"),tail) -> (match exported stack with
-                | Accepted(next) -> run tail next (line + 1) true
+                | Accepted(next) -> run tail next dictionary (line + 1) true
                 | Rejected -> OtInvalid(line))
             | OtToken(OtCommand(cmd),tail) ->
                 (match stack_step cmd stack with
@@ -164,6 +216,6 @@ structure OpenTheory :> OPENTHEORY = struct
 
     let verify = fun tokens ->
         match tokens with
-        | OtToken(OtNumber(6),OtToken(OtCommand("version"),rest)) -> execute rest OtNil 3 false
+        | OtToken(OtNumber(6),OtToken(OtCommand("version"),rest)) -> execute rest OtNil EmptyDictionary 3 false
         | _ -> OtInvalid(1);;
 end;;

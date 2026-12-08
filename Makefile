@@ -7,7 +7,7 @@ COMMON = term.kl1 subst.kl1
 PROLOG = prolog.kl1 prolog_db.kl1 prolog_table.kl1 datalog.kl1 chr.kl1 chr_logic.kl1
 
 .PHONY: all test diagnostics test-omp clean
-all: $(BUILD_DIR)/prolog $(BUILD_DIR)/datalog $(BUILD_DIR)/egglog $(BUILD_DIR)/kmlc $(BUILD_DIR)/prologc $(BUILD_DIR)/metamath $(BUILD_DIR)/mm0-check $(BUILD_DIR)/opentheory-read
+all: $(BUILD_DIR)/prolog $(BUILD_DIR)/datalog $(BUILD_DIR)/egglog $(BUILD_DIR)/kmlc $(BUILD_DIR)/prologc $(BUILD_DIR)/metamath $(BUILD_DIR)/mm0-check $(BUILD_DIR)/opentheory-read $(BUILD_DIR)/opentheory-check
 
 # KLIC drops .c/.ext/.db files next to the sources it compiles, so build in a
 # separate scratch copy for each executable.
@@ -27,6 +27,7 @@ test: all $(BUILD_DIR)/positive $(BUILD_DIR)/stratified $(BUILD_DIR)/aggregates 
 	BUILD_DIR="$(abspath $(BUILD_DIR))" sh test/run.sh
 	sh test/metamath-db.sh "$(abspath $(BUILD_DIR))/metamath"
 	sh test/opentheory-read.sh "$(abspath $(BUILD_DIR))/opentheory-read"
+	sh test/opentheory-check.sh "$(abspath $(BUILD_DIR))/opentheory-check"
 	python3 test/mm0-db.py "$(abspath $(BUILD_DIR))/mm0-check"
 	sh test/kml-compiled.sh "$(KLIC)" "$(abspath $(BUILD_DIR))/kmlc"
 	sh test/prolog-compiled.sh "$(KLIC)" "$(abspath $(BUILD_DIR))/prologc" "$(abspath $(BUILD_DIR))/prolog"
@@ -156,3 +157,10 @@ $(BUILD_DIR)/mm0-check: $(addprefix src/,$(COMMON) mm0_binary.kl1 mm0_names.kl1 
 $(BUILD_DIR)/opentheory-read: src/mm0_binary.kl1 src/opentheory_source.kl1 src/opentheory_main.kl1 tools/klic-strict.sh Makefile
 	mkdir -p "$(BUILD_DIR)/opentheory-src" && cp $(filter %.kl1,$^) "$(BUILD_DIR)/opentheory-src/" && cd "$(BUILD_DIR)/opentheory-src" && \
 	  $(STRICT) -o ../opentheory-read mm0_binary.kl1 opentheory_source.kl1 opentheory_main.kl1
+
+OPENTHEORY_CHECK = term.kl1 subst.kl1 kml_runtime.kl1 kml_integer.kl1 kml_string.kl1 kml_table.kl1 mm0_binary.kl1 opentheory_source.kl1 opentheory_check_main.kl1
+$(BUILD_DIR)/opentheory-check: $(BUILD_DIR)/kmlc src/hol_kernel.kml src/opentheory_vm.kml $(addprefix src/,$(OPENTHEORY_CHECK)) tools/klic-strict.sh Makefile
+	mkdir -p "$(BUILD_DIR)/opentheory-check-src"
+	{ cat src/hol_kernel.kml src/opentheory_vm.kml && printf '\nOpenTheory.verify\n'; } | "$(BUILD_DIR)/kmlc" source > "$(BUILD_DIR)/opentheory-check-src/kml_program.kl1"
+	cp $(filter %.kl1,$^) "$(BUILD_DIR)/opentheory-check-src/"
+	cd "$(BUILD_DIR)/opentheory-check-src" && $(STRICT) -o ../opentheory-check $(OPENTHEORY_CHECK) kml_program.kl1

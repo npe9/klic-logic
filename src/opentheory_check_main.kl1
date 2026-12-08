@@ -1,0 +1,53 @@
+% Transport article tokens into a statically compiled KML verifier.
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In)),stdout(normal(Out)),stderr(normal(Err))]),
+    bytes(In, Bytes), opentheory_source:read(Bytes, Parsed),
+    check(Parsed, Result), report(Result, Out, Err).
+
+bytes(In, Bytes) :- true | In = [getc(B)|Rest], byte(B, Rest, Bytes).
+byte(-1, Rest, Bytes) :- true | Rest = [], Bytes = [].
+byte(B, Rest, Bytes) :- B >= 0 | Bytes = [B|More], bytes(Rest, More).
+
+check(error(E), Result) :- true | Result = error(E).
+check(ok(Tokens), Result) :- true |
+    encode(Tokens, Value), kml_program:run_state(Ready, Store),
+    invoke(Ready, Value, Store, Tokens, Result).
+
+invoke(ok(Checker), Value, Store, Tokens, Result) :- true |
+    kml_runtime:invoke(Checker, Value, Store, _, Checked), outcome(Checked, Tokens, Result).
+invoke(error(E), _, _, _, Result) :- true | Result = error(E).
+
+encode([], Value) :- true | Value = data('OtEnd',[]).
+encode([at(_,Token)|Rest], Value) :- true |
+    token(Token, Head), encode(Rest, Tail), Value = data('OtToken',[Head,Tail]).
+
+token(name(Bytes), Out) :- true | Out = data('OtName',[text(Bytes)]).
+token(command(Name), Out) :- true |
+    atom_table:get_atom_string(Name, Text), kml_string:native_bytes(Text, Bytes),
+    Out = data('OtCommand',[text(Bytes)]).
+token(integer(Sign,Digits), Out) :- true |
+    signed(Sign, Digits, Bytes), generic:new(string, Text, Bytes, 8),
+    kml_integer:literal_value(Text, Value), number(Value, Out).
+
+signed(positive, Digits, Bytes) :- true | Bytes = Digits.
+signed(negative, Digits, Bytes) :- true | Bytes = [45|Digits].
+number(ok(Value), Out) :- true | Out = data('OtNumber',[Value]).
+
+outcome(ok(data('OtVerified',[])), _, Result) :- true | Result = ok.
+outcome(ok(data('OtInvalid',[exact(Number)])), Tokens, Result) :- true |
+    error_line(Tokens, integer(positive,[1]), Number, Result).
+otherwise.
+outcome(Other, _, Result) :- true | Result = error(Other).
+
+error_line([at(Line,_)|_], I, I, Result) :- true | Result = error(at(Line,invalid_article_instruction)).
+error_line([], _, _, Result) :- true | Result = error(unexpected_article_end).
+otherwise.
+error_line([_|Rest], I, Target, Result) :- true |
+    kml_integer:add_exact(I, integer(positive,[1]), Next),
+    error_line(Rest, Next, Target, Result).
+
+report(ok, Out, Err) :- true | Err = [], Out = [puttq(verified_article),nl,fflush(_)].
+report(error(E), Out, Err) :- true | Out = [], Err = [puttq(E),nl,fflush(Done)], stop(Done).
+stop(Done) :- wait(Done) | unix:exit(1).
