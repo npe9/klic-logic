@@ -4,14 +4,14 @@
 :- module mm0_db.
 
 verify(Bytes, Result) :- true |
-    mm0_binary:read(Bytes, Header), mm0_binary:declarations(Bytes, Decls),
-    mm0_binary:statements(Bytes, Frames), ready(Header, Decls, Frames, Bytes, Result).
+    mm0_binary:read(Bytes, Header), mm0_binary:declarations_from(Header, Bytes, Data, Decls),
+    mm0_binary:from_container(Header, Bytes, Frames), mm0_binary:data_index(Header, Bytes, Data),
+    verify_framed(Header, Decls, Frames, Data, Result).
 
-ready(error(E), _, _, _, Out) :- true | Out = error(E).
-ready(ok(_), error(E), _, _, Out) :- true | Out = error(E).
-ready(ok(_), ok(_), error(E), _, Out) :- true | Out = error(E).
-ready(ok(container(header(_,_,_,_,_,ProofAt,_),_)), ok(Tables), ok(Frames), Bytes, Out) :- true |
-    mm0_binary:take(ProofAt, Bytes, Data, _),
+verify_framed(error(E), _, _, _, Out) :- true | Out = error(E).
+verify_framed(ok(_), error(E), _, _, Out) :- true | Out = error(E).
+verify_framed(ok(_), ok(_), error(E), _, Out) :- true | Out = error(E).
+verify_framed(ok(_), ok(Tables), ok(Frames), Data, Out) :- true |
     walk(Frames, Tables, Data, state(0,0,0,0,context([],[],[])), Out).
 
 walk([], tables([],[],[]), _, state(_,_,_,N,_), Out) :- true | Out = ok(N).
@@ -71,7 +71,7 @@ check_definition(Args, Ret, At, Body, Data, Tables, State, Out) :- true |
 
 replay_definition(false, _, _, _, _, _, _, _, Out) :- true | Out = error(invalid_term_signature).
 replay_definition(true, Args, Ret, At, Body, Data, Tables, State, Out) :- true |
-    mm0_binary:skip(At, Data, Unify), State = state(_,_,_,_,Context),
+    mm0_binary:data_at(At, Data, Unify), State = state(_,_,_,_,Context),
     mm0_replay:declaration(definition(Ret), Body, Args, Unify, Context, Checked),
     publish_definition(Checked, term_decl(Args,Ret,1,definition(Unify)), Tables, State, Out).
 
@@ -86,7 +86,7 @@ check_rule(Kind, Args, Ptr, Body, Data, Tables, State, Out) :- true |
 
 replay_rule(false, _, _, _, _, _, _, _, Out) :- true | Out = error(invalid_theorem_signature).
 replay_rule(true, Kind, Args, Ptr, Body, Data, Tables, State, Out) :- true |
-    mm0_binary:skip(Ptr, Data, Unify), State = state(_,_,_,_,Context),
+    mm0_binary:data_at(Ptr, Data, Unify), State = state(_,_,_,_,Context),
     mm0_replay:declaration(Kind, Body, Args, Unify, Context, Checked),
     publish_rule(Checked, Kind, rule(Args,Unify), Tables, State, Out).
 

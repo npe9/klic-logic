@@ -59,4 +59,6 @@ check ilp-bias ilp-bias /dev/null
 check ilp ilp /dev/null
 check metamath-replay metamath-replay /dev/null
 check mm0-binary mm0-binary /dev/null
+check pattern-unify pattern-unify /dev/null
+check lambda-prolog lambda-prolog /dev/null
 exit $fail

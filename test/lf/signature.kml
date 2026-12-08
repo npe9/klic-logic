@@ -1,0 +1,15 @@
+let n = LfConst("nat") in
+let duplicate = LfDeclare("nat",LfType,LfDeclare("nat",LfType,LfEmpty)) in
+let forward = LfDeclare("zero",n,LfDeclare("nat",LfType,LfEmpty)) in
+let escaped = LfDeclare("bad",LfVar(LfZero),LfEmpty) in
+let invalid_domain = LfDeclare("bad",LfPi(LfType,LfType),LfEmpty) in
+let rejected = fun declarations -> match LF.signature_of declarations with
+    | LfError -> true
+    | LfOk(_) -> false
+in match rejected duplicate with
+| false -> false
+| true -> (match rejected forward with
+    | false -> false
+    | true -> (match rejected escaped with
+        | false -> false
+        | true -> rejected invalid_domain))

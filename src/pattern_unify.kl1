@@ -1,0 +1,320 @@
+% Higher-order patterns in beta-normal, eta-long spine form. Each meta
+% argument is a distinct local de Bruijn index. Solutions are expressed
+% relative to the argument positions of the binding, plus inner lambdas.
+:- module pattern_unify.
+
+unify(Depth, Equations, Out) :- true |
+    refine(Depth, Equations, store([],[],0), Out).
+
+refine(Depth, Equations, store(Bindings,Arities,Fresh), Out) :- integer(Depth), Depth >= 0 |
+    validate(Equations, Depth, Arities, Checked),
+    begin(Checked, Equations, Depth, Bindings, Fresh, Out).
+otherwise.
+refine(_, _, _, Out) :- true | Out = error(invalid_pattern).
+
+begin(error(E), _, _, _, _, Out) :- true | Out = error(E).
+begin(ok(Arities), Equations, Depth, Bindings, Fresh, Out) :- true |
+    enqueue(Equations, Depth, Work), solve(Work, store(Bindings,Arities,Fresh), Out).
+
+validate([], _, A, Out) :- true | Out = ok(A).
+validate([eq(L,R)|Rest], Depth, A, Out) :- true |
+    valid(L, Depth, A, One), validate_term(One, R, Depth, Two),
+    validate_next(Two, Rest, Depth, Out).
+otherwise.
+validate(_, _, _, Out) :- true | Out = error(invalid_pattern).
+
+validate_next(error(E), _, _, Out) :- true | Out = error(E).
+validate_next(ok(A), Rest, Depth, Out) :- true | validate(Rest, Depth, A, Out).
+
+validate_term(error(E), _, _, Out) :- true | Out = error(E).
+validate_term(ok(A), T, Depth, Out) :- true | valid(T, Depth, A, Out).
+
+valid(lam(B), Depth, A, Out) :- true | More := Depth + 1, valid(B, More, A, Out).
+valid(rigid(Name,Args), Depth, A, Out) :- atom(Name) | valid_args(Args, Depth, A, Out).
+valid(bound(I,Args), Depth, A, Out) :- integer(I), I >= 0, I < Depth |
+    valid_args(Args, Depth, A, Out).
+valid(meta(Id,Vars), Depth, A, Out) :- integer(Id), Id >= 0, Id < 67108863 |
+    indices(Vars, Depth, [], 0, Count), key(Id, K), subst:lookup(K,A,Previous),
+    arity(Count, Previous, K, A, Out).
+otherwise.
+valid(_, _, _, Out) :- true | Out = error(invalid_pattern).
+
+valid_args([], _, A, Out) :- true | Out = ok(A).
+valid_args([X|Xs], Depth, A, Out) :- true |
+    valid(X, Depth, A, Checked), valid_args_next(Checked, Xs, Depth, Out).
+otherwise.
+valid_args(_, _, _, Out) :- true | Out = error(invalid_pattern).
+
+valid_args_next(error(E), _, _, Out) :- true | Out = error(E).
+valid_args_next(ok(A), Args, Depth, Out) :- true | valid_args(Args, Depth, A, Out).
+
+indices([], _, _, N, Out) :- true | Out = ok(N).
+indices([I|Is], Depth, Seen, N, Out) :- integer(I), I >= 0, I < Depth |
+    position(I, Seen, 0, Found), index_next(Found, I, Is, Depth, Seen, N, Out).
+otherwise.
+indices(_, _, _, _, Out) :- true | Out = error(invalid_pattern_spine).
+
+index_next(some(_), _, _, _, _, _, Out) :- true | Out = error(invalid_pattern_spine).
+index_next(none, I, Is, Depth, Seen, N, Out) :- true |
+    Next := N + 1, indices(Is, Depth, [I|Seen], Next, Out).
+
+arity(error(E), _, _, _, Out) :- true | Out = error(E).
+arity(ok(N), none, K, A, Out) :- true | subst:bind(K,N,A,Next), Out = ok(Next).
+arity(ok(N), some(N), _, A, Out) :- true | Out = ok(A).
+otherwise.
+arity(_, _, _, _, Out) :- true | Out = error(inconsistent_meta_arity).
+
+key(Id, K) :- Id >= 0 | K := Id * 2.
+key(Id, K) :- Id < 0 | K := -2 * Id - 1.
+
+position(_, [], _, Out) :- true | Out = none.
+position(I, [I|_], N, Out) :- true | Out = some(N).
+otherwise.
+position(I, [_|Rest], N, Out) :- true | Next := N + 1, position(I, Rest, Next, Out).
+
+enqueue([], _, Out) :- true | Out = [].
+enqueue([eq(L,R)|Rest], D, Out) :- true | Out = [equation(D,L,R)|More], enqueue(Rest,D,More).
+
+solve([], Store, Out) :- true | Out = ok(Store).
+solve([equation(D,L,R)|Rest], Store, Out) :- true |
+    deref(L, Store, Left), deref(R, Store, Right),
+    equation(Left, Right, D, Rest, Store, Out).
+
+deref(meta(Id,Args), store(B,A,F), Out) :- true |
+    key(Id,K), subst:lookup(K,B,Found), follow(Found, Id, Args, store(B,A,F), Out).
+otherwise.
+deref(T, _, Out) :- true | Out = T.
+
+follow(none, Id, Args, _, Out) :- true | Out = meta(Id,Args).
+follow(some(Body), _, Args, Store, Out) :- true |
+    instantiate(Body, Args, 0, Next), deref(Next, Store, Out).
+
+instantiate(lam(T), Args, D, Out) :- true |
+    More := D + 1, Out = lam(B), instantiate(T, Args, More, B).
+instantiate(rigid(N,Ts), Args, D, Out) :- true |
+    Out = rigid(N,Us), instantiate_args(Ts, Args, D, Us).
+instantiate(bound(I,Ts), Args, D, Out) :- true |
+    Out = bound(J,Us), instantiate_index(I, Args, D, J), instantiate_args(Ts, Args, D, Us).
+instantiate(meta(Id,Indices), Args, D, Out) :- true |
+    Out = meta(Id,New), instantiate_indices(Indices, Args, D, New).
+
+instantiate_args([], _, _, Out) :- true | Out = [].
+instantiate_args([T|Ts], Args, D, Out) :- true |
+    Out = [U|Us], instantiate(T, Args, D, U), instantiate_args(Ts, Args, D, Us).
+
+instantiate_indices([], _, _, Out) :- true | Out = [].
+instantiate_indices([I|Is], Args, D, Out) :- true |
+    Out = [J|Js], instantiate_index(I, Args, D, J), instantiate_indices(Is, Args, D, Js).
+
+instantiate_index(I, _, D, Out) :- I < D | Out = I.
+instantiate_index(I, Args, D, Out) :- I >= D | N := I - D, nth(N, Args, J), Out := J + D.
+
+nth(0, [X|_], Out) :- true | Out = X.
+nth(N, [_|Xs], Out) :- N > 0 | Next := N - 1, nth(Next, Xs, Out).
+
+equation(lam(A), lam(B), D, Rest, Store, Out) :- true |
+    More := D + 1, solve([equation(More,A,B)|Rest], Store, Out).
+equation(rigid(N,As), rigid(N,Bs), D, Rest, Store, Out) :- true |
+    arguments(As, Bs, D, Rest, Store, Out).
+equation(bound(I,As), bound(I,Bs), D, Rest, Store, Out) :- true |
+    arguments(As, Bs, D, Rest, Store, Out).
+equation(meta(Id,As), meta(Id,Bs), _, Rest, Store, Out) :- true |
+    agreement(As, Bs, 0, Kept, Same), prune_same(Same, Id, Kept, Rest, Store, Out).
+otherwise.
+equation(meta(Id,Vars), T, _, Rest, Store, Out) :- true |
+    abstract(T, Id, Vars, 0, Store, Checked), finish(Checked, Id, Rest, Out).
+otherwise.
+equation(T, meta(Id,Vars), _, Rest, Store, Out) :- true |
+    abstract(T, Id, Vars, 0, Store, Checked), finish(Checked, Id, Rest, Out).
+otherwise.
+equation(_, _, _, _, _, Out) :- true | Out = error(rigid_mismatch).
+
+arguments([], [], _, Rest, Store, Out) :- true | solve(Rest, Store, Out).
+arguments([L|Ls], [R|Rs], D, Rest, Store, Out) :- true |
+    arguments(Ls, Rs, D, [equation(D,L,R)|Rest], Store, Out).
+otherwise.
+arguments(_, _, _, _, _, Out) :- true | Out = error(rigid_arity_mismatch).
+
+agreement([], [], _, Kept, Same) :- true | Kept = [], Same = true.
+agreement([X|Xs], [X|Ys], N, Kept, Same) :- true |
+    Kept = [N|Tail], Next := N + 1, agreement(Xs, Ys, Next, Tail, Same).
+otherwise.
+agreement([_|Xs], [_|Ys], N, Kept, Same) :- true |
+    Next := N + 1, agreement(Xs, Ys, Next, Kept, _), Same = false.
+
+prune_same(true, _, _, Rest, Store, Out) :- true | solve(Rest, Store, Out).
+prune_same(false, Id, Kept, Rest, Store, Out) :- true |
+    project(Id, Kept, Store, _, Next), solve(Rest, Next, Out).
+
+project(Id, Positions, store(B,A,F), Fresh, Out) :- true |
+    Fresh := 0 - F - 1, key(Id,K), subst:bind(K,meta(Fresh,Positions),B,Next),
+    Count := F + 1, Out = store(Next,A,Count).
+
+finish(error(E), _, _, Out) :- true | Out = error(E).
+finish(ok(Body,store(B,A,F)), Id, Rest, Out) :- true |
+    key(Id,K), subst:bind(K,Body,B,Next), solve(Rest,store(Next,A,F),Out).
+
+abstract(Term, Target, Vars, D, Store, Out) :- true |
+    deref(Term, Store, Head), abstract_head(Head, Target, Vars, D, Store, Out).
+
+abstract_head(meta(Id,_), Id, _, _, _, Out) :- true | Out = error(occurs_check).
+abstract_head(lam(B), Target, Vars, D, Store, Out) :- true |
+    More := D + 1, abstract(B, Target, Vars, More, Store, Checked), wrap(lam, Checked, Out).
+abstract_head(rigid(Name,Args), Target, Vars, D, Store, Out) :- true |
+    abstract_args(Args, Target, Vars, D, Store, Checked), wrap(rigid(Name), Checked, Out).
+abstract_head(bound(I,Args), Target, Vars, D, Store, Out) :- true |
+    renamed_index(I, Vars, D, Renamed), abstract_bound(Renamed, Args, Target, Vars, D, Store, Out).
+otherwise.
+abstract_head(meta(Id,Args), _, Vars, D, Store, Out) :- true |
+    intersect(Args, Vars, D, 0, Kept, Renamed, All),
+    abstract_meta(All, Id, Kept, Renamed, Store, Out).
+
+renamed_index(I, _, D, Out) :- I < D | Out = some(I).
+renamed_index(I, Vars, D, Out) :- I >= D |
+    Outer := I - D, position(Outer, Vars, 0, Match), shifted_position(Match, D, Out).
+
+shifted_position(none, _, Out) :- true | Out = none.
+shifted_position(some(N), D, Out) :- true | I := N + D, Out = some(I).
+
+abstract_bound(none, _, _, _, _, _, Out) :- true | Out = error(scope_escape).
+abstract_bound(some(I), Args, Target, Vars, D, Store, Out) :- true |
+    abstract_args(Args, Target, Vars, D, Store, Checked), wrap(bound(I), Checked, Out).
+
+abstract_args([], _, _, _, Store, Out) :- true | Out = ok([],Store).
+abstract_args([X|Xs], Target, Vars, D, Store, Out) :- true |
+    abstract(X, Target, Vars, D, Store, Checked), abstract_rest(Checked, Xs, Target, Vars, D, Out).
+
+abstract_rest(error(E), _, _, _, _, Out) :- true | Out = error(E).
+abstract_rest(ok(X,Store), Xs, Target, Vars, D, Out) :- true |
+    abstract_args(Xs, Target, Vars, D, Store, Checked), wrap(cons(X), Checked, Out).
+
+wrap(_, error(E), Out) :- true | Out = error(E).
+wrap(lam, ok(B,S), Out) :- true | Out = ok(lam(B),S).
+wrap(rigid(N), ok(B,S), Out) :- true | Out = ok(rigid(N,B),S).
+wrap(bound(I), ok(B,S), Out) :- true | Out = ok(bound(I,B),S).
+wrap(cons(X), ok(Xs,S), Out) :- true | Out = ok([X|Xs],S).
+
+intersect([], _, _, _, Kept, Renamed, All) :- true | Kept = [], Renamed = [], All = true.
+intersect([I|Is], Vars, D, N, Kept, Renamed, All) :- true |
+    renamed_index(I, Vars, D, R), Next := N + 1,
+    intersect_next(R, Is, Vars, D, N, Next, Kept, Renamed, All).
+
+intersect_next(none, Is, Vars, D, _, Next, Kept, Renamed, All) :- true |
+    intersect(Is, Vars, D, Next, Kept, Renamed, _), All = false.
+intersect_next(some(J), Is, Vars, D, N, Next, Kept, Renamed, All) :- true |
+    Kept = [N|Ks], Renamed = [J|Js], intersect(Is, Vars, D, Next, Ks, Js, All).
+
+abstract_meta(true, Id, _, Vars, Store, Out) :- true | Out = ok(meta(Id,Vars),Store).
+abstract_meta(false, Id, Kept, Vars, Store, Out) :- true |
+    project(Id, Kept, Store, Fresh, Next), Out = ok(meta(Fresh,Vars),Next).
+
+% Read back a solution at an occurrence, leaving unsolved metas visible.
+resolve(Term, Store, Out) :- true | deref(Term, Store, Head), resolve_head(Head, Store, Out).
+resolve_head(lam(T), S, Out) :- true | Out = lam(U), resolve(T, S, U).
+resolve_head(rigid(N,Ts), S, Out) :- true | Out = rigid(N,Us), resolve_args(Ts, S, Us).
+resolve_head(bound(I,Ts), S, Out) :- true | Out = bound(I,Us), resolve_args(Ts, S, Us).
+resolve_head(meta(Id,Vars), _, Out) :- true | Out = meta(Id,Vars).
+
+resolve_args([], _, Out) :- true | Out = [].
+resolve_args([T|Ts], S, Out) :- true | Out = [U|Us], resolve(T, S, U), resolve_args(Ts, S, Us).
+
+% Normalize run-time applications before submitting an equation. The unifier
+% itself still receives only normal patterns.
+normalize(Term, Store, Out) :- true | normal(Term, Store, 1024, Out).
+
+normal(apply(F,Args), Store, Fuel, Out) :- true |
+    normal(F,Store,Fuel,Head), normalize_args(Args,Store,Fuel,Actual), apply_normal(Head,Actual,Store,Fuel,Out).
+normal(lam(T), Store, Fuel, Out) :- true |
+    normal(T,Store,Fuel,Body), form(lam,Body,Out).
+normal(rigid(N,Args), Store, Fuel, Out) :- true |
+    normalize_args(Args,Store,Fuel,Body), form(rigid(N),Body,Out).
+normal(bound(I,Args), Store, Fuel, Out) :- true |
+    normalize_args(Args,Store,Fuel,Body), form(bound(I),Body,Out).
+normal(meta(Id,Vars), Store, Fuel, Out) :- true |
+    deref(meta(Id,Vars),Store,Head), normalize_meta(Head,Store,Fuel,Out).
+
+normalize_meta(meta(Id,Vars), _, _, Out) :- true | Out = ok(meta(Id,Vars)).
+otherwise.
+normalize_meta(T, Store, Fuel, Out) :- true | normal(T,Store,Fuel,Out).
+
+normalize_args([], _, _, Out) :- true | Out = ok([]).
+normalize_args([X|Xs], Store, Fuel, Out) :- true |
+    normal(X,Store,Fuel,Head), normalize_args(Xs,Store,Fuel,Tail), pair(Head,Tail,Out).
+
+pair(error(E), _, Out) :- true | Out = error(E).
+pair(ok(_), error(E), Out) :- true | Out = error(E).
+pair(ok(X), ok(Xs), Out) :- true | Out = ok([X|Xs]).
+
+form(_, error(E), Out) :- true | Out = error(E).
+form(lam, ok(T), Out) :- true | Out = ok(lam(T)).
+form(rigid(N), ok(Args), Out) :- true | Out = ok(rigid(N,Args)).
+form(bound(I), ok(Args), Out) :- true | Out = ok(bound(I,Args)).
+
+apply_normal(error(E), _, _, _, Out) :- true | Out = error(E).
+apply_normal(ok(_), error(E), _, _, Out) :- true | Out = error(E).
+apply_normal(ok(T), ok([]), _, _, Out) :- true | Out = ok(T).
+apply_normal(ok(lam(_)), ok([_|_]), _, 0, Out) :- true | Out = error(beta_limit).
+apply_normal(ok(lam(Body)), ok([X|Xs]), Store, Fuel, Out) :- Fuel > 0 |
+    Left := Fuel - 1, substitute(Body,X,0,Changed), resume_apply(Changed,Xs,Store,Left,Out).
+apply_normal(ok(rigid(N,Before)), ok([X|Xs]), _, _, Out) :- true |
+    append(Before,[X|Xs],Args), Out = ok(rigid(N,Args)).
+apply_normal(ok(bound(I,Before)), ok([X|Xs]), _, _, Out) :- true |
+    append(Before,[X|Xs],Args), Out = ok(bound(I,Args)).
+apply_normal(ok(meta(_,_)), ok([_|_]), _, _, Out) :- true | Out = error(nonpattern_application).
+
+resume_apply(error(E), _, _, _, Out) :- true | Out = error(E).
+resume_apply(ok(T), Rest, Store, Fuel, Out) :- true |
+    normal(T,Store,Fuel,Result), apply_normal(Result,ok(Rest),Store,Fuel,Out).
+
+substitute(lam(T), X, D, Out) :- true |
+    More := D + 1, substitute(T,X,More,Body), form(lam,Body,Out).
+substitute(rigid(N,Args), X, D, Out) :- true |
+    substitute_args(Args,X,D,Actual), form(rigid(N),Actual,Out).
+substitute(bound(I,Args), X, D, Out) :- true |
+    substitute_args(Args,X,D,Actual), substitute_bound(I,X,D,Actual,Out).
+substitute(meta(Id,Vars), X, D, Out) :- true |
+    substitute_spine(Vars,X,D,Checked), substituted_meta(Checked,Id,Out).
+
+substitute_args([], _, _, Out) :- true | Out = ok([]).
+substitute_args([T|Ts], X, D, Out) :- true |
+    substitute(T,X,D,Head), substitute_args(Ts,X,D,Tail), pair(Head,Tail,Out).
+
+substitute_bound(I, X, D, ok(Args), Out) :- I =:= D |
+    lift_term(X,D,0,Lifted), Out = ok(apply(Lifted,Args)).
+substitute_bound(I, _, D, ok(Args), Out) :- I < D | Out = ok(bound(I,Args)).
+substitute_bound(I, _, D, ok(Args), Out) :- I > D | J := I - 1, Out = ok(bound(J,Args)).
+substitute_bound(_, _, _, error(E), Out) :- true | Out = error(E).
+
+substitute_spine([], _, _, Out) :- true | Out = ok([]).
+substitute_spine([I|Is], X, D, Out) :- true |
+    substitute_index(I,X,D,Head), substitute_spine(Is,X,D,Tail), pair(Head,Tail,Out).
+
+substitute_index(I, _, D, Out) :- I < D | Out = ok(I).
+substitute_index(I, _, D, Out) :- I > D | J := I - 1, Out = ok(J).
+substitute_index(I, bound(J,[]), D, Out) :- I =:= D | K := J + D, Out = ok(K).
+otherwise.
+substitute_index(_, _, _, Out) :- true | Out = error(nonpattern_application).
+
+substituted_meta(error(E), _, Out) :- true | Out = error(E).
+substituted_meta(ok(Args), Id, Out) :- true | Out = ok(meta(Id,Args)).
+
+lift_term(lam(T), Amount, D, Out) :- true |
+    Next := D + 1, Out = lam(Body), lift_term(T,Amount,Next,Body).
+lift_term(rigid(N,Args), Amount, D, Out) :- true |
+    Out = rigid(N,Changed), lift_args(Args,Amount,D,Changed).
+lift_term(bound(I,Args), Amount, D, Out) :- true |
+    Out = bound(J,Changed), lift_index(I,Amount,D,J), lift_args(Args,Amount,D,Changed).
+lift_term(meta(Id,Vars), Amount, D, Out) :- true |
+    Out = meta(Id,Changed), lift_spine(Vars,Amount,D,Changed).
+
+lift_args([], _, _, Out) :- true | Out = [].
+lift_args([X|Xs], Amount, D, Out) :- true |
+    Out = [Y|Ys], lift_term(X,Amount,D,Y), lift_args(Xs,Amount,D,Ys).
+lift_spine([], _, _, Out) :- true | Out = [].
+lift_spine([I|Is], Amount, D, Out) :- true |
+    Out = [J|Js], lift_index(I,Amount,D,J), lift_spine(Is,Amount,D,Js).
+lift_index(I, _, D, Out) :- I < D | Out = I.
+lift_index(I, Amount, D, Out) :- I >= D | Out := I + Amount.
+
+append([], Tail, Out) :- true | Out = Tail.
+append([X|Xs], Tail, Out) :- true | Out = [X|Rest], append(Xs,Tail,Rest).

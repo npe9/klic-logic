@@ -1,0 +1,181 @@
+(* LF with de Bruijn indices. LfKind is an internal classifier, not a source universe. *)
+datatype lf_index = LfZero | LfSucc(lf_index);;
+datatype lf_term =
+    LfKind | LfType | LfVar(lf_index) | LfConst(string)
+  | LfPi(lf_term,lf_term) | LfLam(lf_term,lf_term) | LfApp(lf_term,lf_term);;
+datatype lf_declarations = LfEmpty | LfDeclare(string,lf_term,lf_declarations);;
+datatype lf_result('a) = LfError | LfOk('a);;
+datatype lf_replacement = LfReplace | LfKeep(lf_index);;
+datatype lf_context = LfTop | LfLocal(lf_term,lf_context);;
+
+signature LF_CHECKER = sig
+    type environment;
+    val signature_of : lf_declarations -> lf_result(environment);
+    val check : environment -> lf_term -> lf_term -> bool;
+end;;
+
+structure LF :> LF_CHECKER = struct
+    type environment = lf_declarations;;
+
+    local rewrite =
+        let rec visit variable = fun depth -> fun term ->
+            match term with
+            | LfVar(i) -> variable depth i
+            | LfPi(a,b) -> LfPi(visit variable depth a,visit variable (LfSucc(depth)) b)
+            | LfLam(a,b) -> LfLam(visit variable depth a,visit variable (LfSucc(depth)) b)
+            | LfApp(f,x) -> LfApp(visit variable depth f,visit variable depth x)
+            | other -> other
+        in visit;;
+
+    local lift_index =
+        let rec lift depth = fun index -> match depth with
+            | LfZero -> LfSucc(index)
+            | LfSucc(d) -> (match index with LfZero -> LfZero | LfSucc(i) -> LfSucc(lift d i))
+        in lift;;
+
+    local lift = fun term ->
+        rewrite (fun depth -> fun i -> LfVar(lift_index depth i)) LfZero term;;
+
+    local replacement =
+        let rec locate depth = fun index -> match depth with
+            | LfZero -> (match index with LfZero -> LfReplace | LfSucc(i) -> LfKeep(i))
+            | LfSucc(d) -> (match index with
+                | LfZero -> LfKeep(LfZero)
+                | LfSucc(i) -> (match locate d i with
+                    | LfReplace -> LfReplace
+                    | LfKeep(j) -> LfKeep(LfSucc(j))))
+        in locate;;
+
+    local substitute = fun argument -> fun body ->
+        let rec lifted depth = fun value -> match depth with
+            | LfZero -> value
+            | LfSucc(d) -> lifted d (lift value)
+        in rewrite (fun depth -> fun i -> match replacement depth i with
+            | LfReplace -> lifted depth argument
+            | LfKeep(j) -> LfVar(j)) LfZero body;;
+
+    local head =
+        let rec reduce term = match term with
+            | LfApp(f,x) -> (match reduce f with
+                | LfLam(_,body) -> reduce (substitute x body)
+                | other -> LfApp(other,x))
+            | other -> other
+        in reduce;;
+
+    local index_equal =
+        let rec same x = fun y -> match x with
+            | LfZero -> (match y with LfZero -> true | _ -> false)
+            | LfSucc(i) -> (match y with LfSucc(j) -> same i j | _ -> false)
+        in same;;
+
+    local drop_binder =
+        let join = fun constructor -> fun left -> fun right ->
+            match left with
+            | LfError -> LfError
+            | LfOk(a) -> (match right with LfError -> LfError | LfOk(b) -> LfOk(constructor a b))
+        in let rec drop depth = fun term -> match term with
+            | LfVar(i) -> (match replacement depth i with
+                | LfReplace -> LfError
+                | LfKeep(j) -> LfOk(LfVar(j)))
+            | LfPi(a,b) -> join (fun x -> fun y -> LfPi(x,y)) (drop depth a) (drop (LfSucc(depth)) b)
+            | LfLam(a,b) -> join (fun x -> fun y -> LfLam(x,y)) (drop depth a) (drop (LfSucc(depth)) b)
+            | LfApp(f,x) -> join (fun g -> fun y -> LfApp(g,y)) (drop depth f) (drop depth x)
+            | other -> LfOk(other)
+        in drop;;
+
+    (* Conversion only normalizes terms that have passed type synthesis. *)
+    local normal =
+        let rec normalize term = match head term with
+            | LfPi(a,b) -> LfPi(normalize a,normalize b)
+            | LfApp(f,x) -> LfApp(normalize f,normalize x)
+            | LfLam(a,b) -> (match normalize b with
+                | LfApp(f,LfVar(LfZero)) -> (match drop_binder LfZero f with
+                    | LfOk(shorter) -> shorter
+                    | LfError -> LfLam(normalize a,LfApp(f,LfVar(LfZero))))
+                | body -> LfLam(normalize a,body))
+            | other -> other
+        in normalize;;
+
+    local convertible =
+        let rec same a = fun b -> match a with
+            | LfKind -> (match b with LfKind -> true | _ -> false)
+            | LfType -> (match b with LfType -> true | _ -> false)
+            | LfVar(i) -> (match b with LfVar(j) -> index_equal i j | _ -> false)
+            | LfConst(n) -> (match b with LfConst(m) -> n == m | _ -> false)
+            | LfPi(x,y) -> (match b with
+                | LfPi(u,v) -> (match same x u with true -> same y v | false -> false)
+                | _ -> false)
+            | LfLam(x,y) -> (match b with
+                | LfLam(u,v) -> (match same x u with true -> same y v | false -> false)
+                | _ -> false)
+            | LfApp(f,x) -> (match b with
+                | LfApp(g,y) -> (match same f g with true -> same x y | false -> false)
+                | _ -> false)
+        in fun a -> fun b -> same (normal a) (normal b);;
+
+    local lookup =
+        let rec find index = fun context -> match context with
+            | LfTop -> LfError
+            | LfLocal(t,outer) -> (match index with
+                | LfZero -> LfOk(lift t)
+                | LfSucc(i) -> (match find i outer with LfOk(u) -> LfOk(lift u) | LfError -> LfError))
+        in find;;
+
+    local lookup_constant =
+        let rec find name = fun symbols -> match symbols with
+            | LfEmpty -> LfError
+            | LfDeclare(n,t,rest) -> (match name == n with true -> LfOk(t) | false -> find name rest)
+        in find;;
+
+    local infer =
+        let rec synth symbols = fun context -> fun term ->
+            match term with
+            | LfKind -> LfError
+            | LfType -> LfOk(LfKind)
+            | LfVar(i) -> lookup i context
+            | LfConst(n) -> (match lookup_constant n symbols with LfOk(t) -> LfOk(t) | LfError -> LfError)
+            | LfPi(a,b) -> (match synth symbols context a with
+                | LfOk(LfType) -> (match synth symbols (LfLocal(a,context)) b with
+                    | LfOk(LfType) -> LfOk(LfType)
+                    | LfOk(LfKind) -> LfOk(LfKind)
+                    | _ -> LfError)
+                | _ -> LfError)
+            | LfLam(a,b) -> (match synth symbols context a with
+                | LfOk(LfType) -> (match synth symbols (LfLocal(a,context)) b with
+                    | LfOk(LfKind) -> LfError
+                    | LfOk(t) -> LfOk(LfPi(a,t))
+                    | LfError -> LfError)
+                | _ -> LfError)
+            | LfApp(f,x) -> (match synth symbols context f with
+                | LfOk(t) -> (match head t with
+                    | LfPi(a,b) -> (match synth symbols context x with
+                        | LfOk(u) -> (match convertible a u with
+                            | true -> LfOk(substitute x b)
+                            | false -> LfError)
+                        | LfError -> LfError)
+                    | _ -> LfError)
+                | LfError -> LfError)
+        in synth;;
+
+    let signature_of =
+        let rec build declarations = fun symbols ->
+            match declarations with
+            | LfEmpty -> LfOk(symbols)
+            | LfDeclare(n,t,rest) -> (match lookup_constant n symbols with
+                | LfOk(_) -> LfError
+                | LfError -> (match infer symbols LfTop t with
+                    | LfOk(LfKind) -> build rest (LfDeclare(n,t,symbols))
+                    | LfOk(LfType) -> build rest (LfDeclare(n,t,symbols))
+                    | _ -> LfError))
+        in fun declarations -> build declarations LfEmpty;;
+
+    let check = fun symbols -> fun term -> fun expected ->
+        match infer symbols LfTop expected with
+        | LfOk(LfType) -> (match infer symbols LfTop term with
+            | LfOk(actual) -> convertible actual expected
+            | LfError -> false)
+        | LfOk(LfKind) -> (match infer symbols LfTop term with
+            | LfOk(actual) -> convertible actual expected
+            | LfError -> false)
+        | _ -> false;;
+end;;

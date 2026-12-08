@@ -110,6 +110,23 @@ take(0, Bytes, Body, After) :- true | Body = [], After = Bytes.
 take(N, [B|Rest], Body, After) :- N > 0 |
     Next := N - 1, Body = [B|Tail], take(Next, Rest, Tail, After).
 
+% Index the bounded data prefix at 256-byte intervals. Unification streams
+% keep their original tails, which cannot cross into the proof section.
+data_index(error(_), _, Out) :- true | Out = [].
+data_index(ok(container(header(_,_,_,_,_,ProofAt,_),_)), Bytes, Out) :- true |
+    take(ProofAt, Bytes, Data, _), index_blocks(ProofAt, Data, 0, [], Out).
+
+index_blocks(0, _, _, Index, Out) :- true | Out = Index.
+index_blocks(N, Bytes, I, Index, Out) :- N > 0, N =< 256 |
+    subst:bind(I, Bytes, Index, Out).
+index_blocks(N, Bytes, I, Index, Out) :- N > 256 |
+    subst:bind(I, Bytes, Index, Next), skip(256, Bytes, Rest),
+    Left := N - 256, More := I + 1, index_blocks(Left, Rest, More, Next, Out).
+
+data_at(Pointer, Index, Out) :- true |
+    Block := Pointer / 256, Offset := Pointer mod 256,
+    subst:lookup(Block, Index, some(Bytes)), skip(Offset, Bytes, Out).
+
 reverse([], Acc, Out) :- true | Out = Acc.
 reverse([X|Xs], Acc, Out) :- true | reverse(Xs, [X|Acc], Out).
 
@@ -177,7 +194,10 @@ table_result(ok(S), ok(T), ok(H), Out) :- true | Out = ok(tables(S,T,H)).
 % Bound arguments introduce one new index; ordinary arguments and results
 % may depend only on indices that have already been introduced.
 declarations(Bytes, Result) :- true |
-    tables(Bytes, Records), declaration_records(Records, Bytes, Result).
+    read(Bytes, Header), data_index(Header, Bytes, Data), declarations_from(Header, Bytes, Data, Result).
+
+declarations_from(Header, Bytes, Data, Result) :- true |
+    container_tables(Header, Bytes, Records), declaration_records(Records, Data, Result).
 
 declaration_records(error(E), _, Out) :- true | Out = error(E).
 declaration_records(ok(tables(S,T,H)), Bytes, Out) :- true |
@@ -201,10 +221,10 @@ record_kind(term(_,_,_,_), Kind) :- true | Kind = term.
 record_kind(theorem(_,_), Kind) :- true | Kind = theorem.
 
 descriptor(term(Arity,Sort,Defined,At), Bytes, Sorts, Out) :- true |
-    skip(At, Bytes, Input), arguments(Arity, Input, Sorts, 0, Parsed),
+    data_at(At, Bytes, Input), arguments(Arity, Input, Sorts, 0, Parsed),
     term_descriptor(Parsed, Sort, Defined, At, Arity, Sorts, Out).
 descriptor(theorem(Arity,At), Bytes, Sorts, Out) :- true |
-    skip(At, Bytes, Input), arguments(Arity, Input, Sorts, 0, Parsed),
+    data_at(At, Bytes, Input), arguments(Arity, Input, Sorts, 0, Parsed),
     theorem_descriptor(Parsed, At, Arity, Out).
 
 term_descriptor(error(E), _, _, _, _, _, Out) :- true | Out = error(E).

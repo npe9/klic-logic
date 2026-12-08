@@ -30,9 +30,14 @@ source_result(error(E), Result) :- true | Result = error(E).
 names_result(ok(Names), Result) :- true | Result = names(Names).
 names_result(error(E), Result) :- true | Result = error(E).
 
-bytes(In, Bytes) :- true | In = [getc(B)|Rest], byte(B, Rest, Bytes).
-byte(-1, Rest, Bytes) :- true | Rest = [], Bytes = [].
-byte(B, Rest, Bytes) :- B >= 0 | Bytes = [B|More], bytes(Rest, More).
+bytes(In, Bytes) :- true | In = [fread(16384,Text)|Rest], block(Text, Rest, Bytes).
+block(Text, In, Bytes) :- string(Text,0,8) | In = [], Bytes = [].
+block(Text, In, Bytes) :- string(Text,Length,8), Length > 0 |
+    decode(Text, 0, Length, In, Bytes).
+
+decode(_, I, Length, In, Bytes) :- I >= Length | bytes(In, Bytes).
+decode(Text, I, Length, In, Bytes) :- I < Length, string_element(Text,I,B) |
+    Next := I + 1, Bytes = [B|Tail], decode(Text, Next, Length, In, Tail).
 
 report(ok(N), Out, Err) :- true | Out = [puttq(verified_binary(N)),nl,fflush(_)], Err = [].
 report(names(Names), Out, Err) :- true | Out = [puttq(public_names(Names)),nl,fflush(_)], Err = [].

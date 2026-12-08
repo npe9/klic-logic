@@ -12,13 +12,13 @@ refl
 nil
 "="
 const
-"fun"
+"->"
 typeOp
 "bool"
 typeOp
 nil
 opType
-"fun"
+"->"
 typeOp
 "bool"
 typeOp

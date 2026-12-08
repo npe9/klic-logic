@@ -8,11 +8,11 @@ verify(Bytes, Result) :- true |
 
 verify_source(error(E), Result) :- true | Result = error(E).
 verify_source(ok(Statements), Result) :- true |
-    database(Statements, global([],[],[],[],[],0), scope([],[],[],[]), [], Result).
+    database(Statements, global([],[],empty,[],0), scope([],[],[],[]), [], Result).
 
-% global(Constants, EverVariables, Labels, Rules, VariableTypes, Theorems)
+% global(Constants, EverVariables, LabelIndex, VariableTypes, Theorems)
 % scope(Variables, FloatingVariables, ReverseHypotheses, DisjointPairs)
-database([], global(_,_,_,_,_,N), _, [], Result) :- true | Result = ok(N).
+database([], global(_,_,_,_,N), _, [], Result) :- true | Result = ok(N).
 database([], _, _, [frame(At,_)|_], Result) :- true | Result = error(source(At,unclosed_scope)).
 database([at(At,open)|Rest], G, S, Stack, Result) :- true |
     database(Rest, G, S, [frame(At,S)|Stack], Result).
@@ -47,30 +47,30 @@ declare_symbols(_, [], _, _, Out) :- true | Out = error(empty_declaration).
 declare_symbols(Kind, [X|Xs], G, S, Out) :- true | add_symbols(Kind, [X|Xs], G, S, Out).
 
 add_symbols(_, [], G, S, Out) :- true | Out = ok(G,S).
-add_symbols(constants, [X|Xs], global(C,Ever,L,R,T,N), S, Out) :- true |
-    member(X, C, IsConstant), member(X, Ever, IsVariable), member(X, L, IsLabel),
-    new_constant(IsConstant, IsVariable, IsLabel, X, Xs, global(C,Ever,L,R,T,N), S, Out).
-add_symbols(variables, [X|Xs], global(C,Ever,L,R,T,N), scope(V,F,H,D), Out) :- true |
-    member(X, C, IsConstant), member(X, V, IsVariable), member(X, L, IsLabel),
-    new_variable(IsConstant, IsVariable, IsLabel, X, Xs, global(C,Ever,L,R,T,N), scope(V,F,H,D), Out).
+add_symbols(constants, [X|Xs], global(C,Ever,R,T,N), S, Out) :- true |
+    member(X, C, IsConstant), member(X, Ever, IsVariable), indexed_member(X, R, IsLabel),
+    new_constant(IsConstant, IsVariable, IsLabel, X, Xs, global(C,Ever,R,T,N), S, Out).
+add_symbols(variables, [X|Xs], global(C,Ever,R,T,N), scope(V,F,H,D), Out) :- true |
+    member(X, C, IsConstant), member(X, V, IsVariable), indexed_member(X, R, IsLabel),
+    new_variable(IsConstant, IsVariable, IsLabel, X, Xs, global(C,Ever,R,T,N), scope(V,F,H,D), Out).
 
-new_constant(false, false, false, X, Xs, global(C,Ever,L,R,T,N), S, Out) :- true |
-    add_symbols(constants, Xs, global([X|C],Ever,L,R,T,N), S, Out).
+new_constant(false, false, false, X, Xs, global(C,Ever,R,T,N), S, Out) :- true |
+    add_symbols(constants, Xs, global([X|C],Ever,R,T,N), S, Out).
 otherwise.
 new_constant(_, _, _, X, _, _, _, Out) :- true | Out = error(redeclared_symbol(X)).
 
-new_variable(false, false, false, X, Xs, global(C,Ever,L,R,T,N), scope(V,F,H,D), Out) :- true |
+new_variable(false, false, false, X, Xs, global(C,Ever,R,T,N), scope(V,F,H,D), Out) :- true |
     remember(X, Ever, Seen),
-    add_symbols(variables, Xs, global(C,Seen,L,R,T,N), scope([X|V],F,H,D), Out).
+    add_symbols(variables, Xs, global(C,Seen,R,T,N), scope([X|V],F,H,D), Out).
 otherwise.
 new_variable(_, _, _, X, _, _, _, Out) :- true | Out = error(redeclared_symbol(X)).
 
-declare_label(Label, global(C,V,L,R,T,N), Out) :- true |
-    member(Label, C, Constant), member(Label, V, Variable), member(Label, L, Used),
-    new_label(Constant, Variable, Used, Label, global(C,V,L,R,T,N), Out).
+declare_label(Label, global(C,V,R,T,N), Out) :- true |
+    member(Label, C, Constant), member(Label, V, Variable), indexed_member(Label, R, Used),
+    new_label(Constant, Variable, Used, Label, global(C,V,R,T,N), Out).
 
-new_label(false, false, false, Label, global(C,V,L,R,T,N), Out) :- true |
-    Out = ok(global(C,V,[Label|L],R,T,N)).
+new_label(false, false, false, Label, global(C,V,R,T,N), Out) :- true |
+    kml_table:put(R, Label, reserved, Next), Out = ok(global(C,V,Next,T,N)).
 otherwise.
 new_label(_, _, _, Label, _, Out) :- true | Out = error(reused_label(Label)).
 
@@ -97,7 +97,7 @@ pair_with(X, [Y|Ys], Tail, Out) :- true | Out = [dv(X,Y)|Rest], pair_with(X, Ys,
 
 labeled_statement(error(E), _, _, _, _, Out) :- true | Out = error(E).
 labeled_statement(ok(G), floating, Label, [Type,Var], S, Out) :- true |
-    G = global(C,_,_,_,Types,_), S = scope(V,F,_,_),
+    G = global(C,_,_,Types,_), S = scope(V,F,_,_),
     member(Type, C, Constant), member(Var, V, Active), member(Var, F, Duplicate),
     metamath_replay:lookup(Var, Types, Previous),
     add_float(Constant, Active, Duplicate, Previous, Type, Var, Label, G, S, Out).
@@ -105,7 +105,7 @@ otherwise.
 labeled_statement(ok(_), floating, _, _, _, Out) :- true | Out = error(invalid_floating_statement).
 otherwise.
 labeled_statement(ok(G), Kind, Label, Symbols, S, Out) :- true |
-    G = global(C,_,_,_,_,_), S = scope(_,F,_,_),
+    G = global(C,_,_,_,_), S = scope(_,F,_,_),
     expression(Symbols, C, F, Expr), expression_statement(Expr, Kind, Label, G, S, Out).
 
 add_float(true, true, false, Previous, Type, Var, Label, G, S, Out) :- true |
@@ -120,10 +120,10 @@ otherwise.
 float_type(_, _, Var, Out) :- true | Out = error(changed_variable_type(Var)).
 
 float_entry(error(E), _, _, _, _, _, Out) :- true | Out = error(E).
-float_entry(ok(Entries), Type, Var, Label, global(C,E,L,R,T,N), scope(V,F,H,D), Out) :- true |
+float_entry(ok(Entries), Type, Var, Label, global(C,E,R,T,N), scope(V,F,H,D), Out) :- true |
     append(Entries, T, Types),
     Hyp = hyp(Label,floating(Type,Var),[c(Type),v(Var)]),
-    Out = ok(global(C,E,L,R,Types,N),scope(V,[Var|F],[Hyp|H],D)).
+    Out = ok(global(C,E,R,Types,N),scope(V,[Var|F],[Hyp|H],D)).
 
 expression([], _, _, Out) :- true | Out = error(missing_typecode).
 expression([Type|Rest], C, F, Out) :- true |
@@ -153,8 +153,8 @@ expression_statement(ok(Expr), axiom, Label, G, S, Out) :- true |
     assertion(Expr, S, Rule, _), publish(ok, Label, Rule, 0, G, S, Out).
 expression_statement(ok(Expr), proof(Proof), Label, G, S, Out) :- true |
     assertion(Expr, S, Rule, Mandatory),
-    G = global(_,_,_,Rules,_,_), S = scope(_,_,H,D),
-    active_hypotheses(H, Active), replay(Proof, Mandatory, Expr, context(Active,Rules,D), Verified),
+    G = global(_,_,Rules,_,_), S = scope(_,_,H,D),
+    active_hypotheses(H, Active), replay(Proof, Mandatory, Expr, context(Active,indexed(Rules),D), Verified),
     publish(Verified, Label, Rule, 1, G, S, Out).
 
 assertion(Expr, scope(_,_,H,D), Rule, Labels) :- true |
@@ -221,8 +221,14 @@ replay_compressed(ok(Names,Codes), Mandatory, Expr, Context, Out) :- true |
     metamath_replay:compressed(Mandatory, Names, Codes, Expr, Context, Out).
 
 publish(error(E), Label, _, _, _, _, Out) :- true | Out = error(at(Label,E)).
-publish(ok, Label, Rule, Count, global(C,V,L,R,T,N), S, Out) :- true |
-    Next := N + Count, Out = ok(global(C,V,L,[entry(Label,Rule)|R],T,Next),S).
+publish(ok, Label, Rule, Count, global(C,V,R,T,N), S, Out) :- true |
+    kml_table:put(R, Label, Rule, Index),
+    Next := N + Count, Out = ok(global(C,V,Index,T,Next),S).
+
+indexed_member(Key, Index, Out) :- true |
+    kml_table:get(Index, Key, Found), index_member(Found, Out).
+index_member(missing, Out) :- true | Out = false.
+index_member(found(_), Out) :- true | Out = true.
 
 member(_, [], Out) :- true | Out = false.
 member(X, [X|_], Out) :- true | Out = true.

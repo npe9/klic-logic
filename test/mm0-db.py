@@ -58,22 +58,51 @@ def check_lean0():
 
     check_lean0_names(good, path.with_name("lean0-selftest.mm0.gz"))
 
+    bad = invalid_first_proof(good)
+    result = run(bad)
+    assert result.returncode and not result.stdout, result
+    assert b"invalid_proof_command(32,0)" in result.stderr, result
+
+
+def invalid_first_proof(certificate):
     # Locate the first theorem frame independently of the KL1 decoder.
-    pos, = struct.unpack_from("<I", good, 24)
-    while good[pos]:
-        tag = good[pos] & 63
-        operand_width = (0, 1, 2, 4)[good[pos] >> 6]
+    pos, = struct.unpack_from("<I", certificate, 24)
+    while certificate[pos]:
+        tag = certificate[pos] & 63
+        operand_width = (0, 1, 2, 4)[certificate[pos] >> 6]
         end = pos + 1 + operand_width
-        size = int.from_bytes(good[pos + 1:end], "little")
+        size = int.from_bytes(certificate[pos + 1:end], "little")
         assert size >= 1 + operand_width
         if tag in (6, 14):
-            bad = good[:end] + bytes([32]) + good[end + 1:]
-            result = run(bad)
-            assert result.returncode and not result.stdout, result
-            assert b"invalid_proof_command(32,0)" in result.stderr, result
-            return
+            return certificate[:end] + bytes([32]) + certificate[end + 1:]
         pos += size
     raise AssertionError("Lean0 certificate has no theorem frame")
+
+
+def check_lean_export():
+    fixtures = Path(__file__).with_name("mm0-upstream")
+    binary = gzip.decompress((fixtures / "lean0-eqsymm.mmb.gz").read_bytes())
+    spec = gzip.decompress((fixtures / "lean0-eqsymm.mm0.gz").read_bytes())
+    assert hashlib.sha256(binary).hexdigest() == "a615dcf396d2fb353591b4ef79657a42c8e4429f066f1bf611da4c5a3e07a559"
+    assert hashlib.sha256(spec).hexdigest() == "76dd368b2b0bd37729514f87c539f447e27f3d862ff5806f87fff789aef8b03a"
+    with tempfile.TemporaryDirectory() as scratch:
+        filename = Path(scratch) / "eqsymm.mmb"
+        filename.write_bytes(binary)
+        result = run(spec, "pair", str(filename))
+        assert result.returncode == 0 and result.stdout == b"verified_pair(56)\n", result
+
+        opaque = b"def Eq_symm (u: lvl): expr;"
+        assert spec.count(opaque) == 1
+        for changed, error in (
+            (b"term Eq_symm (u: lvl): expr;", b"public_header_mismatch"),
+            (b"def Eq_symm (u: lvl): ctx;", b"formula_sort_mismatch"),
+        ):
+            result = run(spec.replace(opaque, changed), "pair", str(filename))
+            assert result.returncode and not result.stdout and error in result.stderr, result
+
+        filename.write_bytes(invalid_first_proof(binary))
+        result = run(spec, "pair", str(filename))
+        assert result.returncode and not result.stdout and b"invalid_proof_command(32,0)" in result.stderr, result
 
 
 def check_lean0_names(certificate, spec_path):
@@ -331,7 +360,8 @@ def main():
     check_source_errors()
     check_header_errors()
     check_lean0()
-    print("ok   mm0-db and Lean0 self-test")
+    check_lean_export()
+    print("ok   mm0-db, Lean0 self-test and Lean export")
 
 
 if __name__ == "__main__":

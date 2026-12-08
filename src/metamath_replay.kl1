@@ -36,10 +36,17 @@ instruction(recall(I), _, Stack, Saved, N, Out) :- integer(I), I >= 0, I < N |
 otherwise.
 instruction(Step, _, _, _, _, Out) :- true | Out = error(invalid_step(Step)).
 
+lookup(Key, indexed(Index), Out) :- true |
+    kml_table:get(Index, Key, Found), indexed_value(Found, Out).
+
 lookup(_, [], Out) :- true | Out = none.
 lookup(Key, [entry(Key,Value)|_], Out) :- true | Out = some(Value).
 otherwise.
 lookup(Key, [_|Rest], Out) :- true | lookup(Key, Rest, Out).
+
+indexed_value(found(rule(Hyps,DV,Expr)), Out) :- true | Out = some(rule(Hyps,DV,Expr)).
+otherwise.
+indexed_value(_, Out) :- true | Out = none.
 
 dispatch(some(Expr), _, _, _, Stack, Next) :- true | Next = ok([Expr|Stack]).
 dispatch(none, Label, Rules, DV, Stack, Next) :- true |

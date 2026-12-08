@@ -7,7 +7,7 @@ COMMON = term.kl1 subst.kl1
 PROLOG = prolog.kl1 prolog_db.kl1 prolog_table.kl1 datalog.kl1 chr.kl1 chr_logic.kl1
 
 .PHONY: all test diagnostics test-omp clean
-all: $(BUILD_DIR)/prolog $(BUILD_DIR)/datalog $(BUILD_DIR)/egglog $(BUILD_DIR)/kmlc $(BUILD_DIR)/prologc $(BUILD_DIR)/metamath $(BUILD_DIR)/mm0-check $(BUILD_DIR)/opentheory-read $(BUILD_DIR)/opentheory-check
+all: $(BUILD_DIR)/prolog $(BUILD_DIR)/datalog $(BUILD_DIR)/egglog $(BUILD_DIR)/kmlc $(BUILD_DIR)/prologc $(BUILD_DIR)/metamath $(BUILD_DIR)/mm0-check $(BUILD_DIR)/opentheory-read $(BUILD_DIR)/opentheory-check $(BUILD_DIR)/lprolog
 
 # KLIC drops .c/.ext/.db files next to the sources it compiles, so build in a
 # separate scratch copy for each executable.
@@ -23,9 +23,10 @@ $(BUILD_DIR)/egglog: $(addprefix src/,$(COMMON) egraph.kl1 eggmain.kl1) tools/kl
 	mkdir -p $(BUILD_DIR)/egg && cp $(filter %.kl1,$^) $(BUILD_DIR)/egg/ && cd $(BUILD_DIR)/egg && \
 	  $(STRICT) -o ../egglog $(COMMON) egraph.kl1 eggmain.kl1
 
-test: all $(BUILD_DIR)/positive $(BUILD_DIR)/stratified $(BUILD_DIR)/aggregates $(BUILD_DIR)/bounded $(BUILD_DIR)/egg-tables $(BUILD_DIR)/egg-rewrite $(BUILD_DIR)/egg-upstream $(BUILD_DIR)/egg-schedule $(BUILD_DIR)/kml-eval $(BUILD_DIR)/kml-types $(BUILD_DIR)/kml-integer $(BUILD_DIR)/kml-table $(BUILD_DIR)/kml-lexer $(BUILD_DIR)/kml-lower $(BUILD_DIR)/chr-ground $(BUILD_DIR)/chr-logic $(BUILD_DIR)/prolog-chr $(BUILD_DIR)/chr-oracle $(BUILD_DIR)/provenance $(BUILD_DIR)/abduction $(BUILD_DIR)/ilp-bias $(BUILD_DIR)/ilp $(BUILD_DIR)/ilp-oracle $(BUILD_DIR)/metamath-replay $(BUILD_DIR)/mm0-binary
+test: all $(BUILD_DIR)/positive $(BUILD_DIR)/stratified $(BUILD_DIR)/aggregates $(BUILD_DIR)/bounded $(BUILD_DIR)/egg-tables $(BUILD_DIR)/egg-rewrite $(BUILD_DIR)/egg-upstream $(BUILD_DIR)/egg-schedule $(BUILD_DIR)/kml-eval $(BUILD_DIR)/kml-types $(BUILD_DIR)/kml-integer $(BUILD_DIR)/kml-table $(BUILD_DIR)/kml-lexer $(BUILD_DIR)/kml-lower $(BUILD_DIR)/chr-ground $(BUILD_DIR)/chr-logic $(BUILD_DIR)/prolog-chr $(BUILD_DIR)/chr-oracle $(BUILD_DIR)/provenance $(BUILD_DIR)/abduction $(BUILD_DIR)/ilp-bias $(BUILD_DIR)/ilp $(BUILD_DIR)/ilp-oracle $(BUILD_DIR)/metamath-replay $(BUILD_DIR)/mm0-binary $(BUILD_DIR)/pattern-unify $(BUILD_DIR)/lambda-prolog
 	BUILD_DIR="$(abspath $(BUILD_DIR))" sh test/run.sh
 	sh test/metamath-db.sh "$(abspath $(BUILD_DIR))/metamath"
+	sh test/lprolog-source.sh "$(abspath $(BUILD_DIR))/lprolog"
 	sh test/opentheory-read.sh "$(abspath $(BUILD_DIR))/opentheory-read"
 	sh test/opentheory-check.sh "$(abspath $(BUILD_DIR))/opentheory-check"
 	python3 test/mm0-db.py "$(abspath $(BUILD_DIR))/mm0-check"
@@ -33,6 +34,7 @@ test: all $(BUILD_DIR)/positive $(BUILD_DIR)/stratified $(BUILD_DIR)/aggregates 
 	sh test/prolog-compiled.sh "$(KLIC)" "$(abspath $(BUILD_DIR))/prologc" "$(abspath $(BUILD_DIR))/prolog"
 	python3 test/ilp-oracle.py "$(abspath $(BUILD_DIR))/ilp-oracle"
 	python3 test/chr-oracle.py "$(abspath $(BUILD_DIR))/chr-oracle"
+	python3 test/pattern-unify-oracle.py "$(abspath $(BUILD_DIR))/pattern-unify"
 	python3 test/kml-integer.py "$(abspath $(BUILD_DIR))/kml-integer"
 	python3 test/kml-table.py "$(abspath $(BUILD_DIR))/kml-table"
 	sh test/egg-upstream.sh "$(abspath $(BUILD_DIR))/egg-upstream"
@@ -138,13 +140,13 @@ $(BUILD_DIR)/kml-table: src/kml_string.kl1 src/kml_table.kl1 test/kml-table-main
 	mkdir -p "$(BUILD_DIR)/kml-table-src" && cp $(filter %.kl1,$^) "$(BUILD_DIR)/kml-table-src/" && cd "$(BUILD_DIR)/kml-table-src" && \
 	  $(STRICT) -o ../kml-table kml_string.kl1 kml_table.kl1 kml-table-main.kl1
 
-$(BUILD_DIR)/metamath-replay: src/term.kl1 src/subst.kl1 src/metamath_replay.kl1 test/metamath-replay.kl1 tools/klic-strict.sh Makefile
+$(BUILD_DIR)/metamath-replay: src/term.kl1 src/subst.kl1 src/metamath_replay.kl1 src/kml_string.kl1 src/kml_table.kl1 test/metamath-replay.kl1 tools/klic-strict.sh Makefile
 	mkdir -p "$(BUILD_DIR)/metamath-replay-src" && cp $(filter %.kl1,$^) "$(BUILD_DIR)/metamath-replay-src/" && cd "$(BUILD_DIR)/metamath-replay-src" && \
-	  $(STRICT) -o ../metamath-replay term.kl1 subst.kl1 metamath_replay.kl1 metamath-replay.kl1
+	  $(STRICT) -o ../metamath-replay term.kl1 subst.kl1 metamath_replay.kl1 kml_string.kl1 kml_table.kl1 metamath-replay.kl1
 
-$(BUILD_DIR)/metamath: $(addprefix src/,$(COMMON) metamath_replay.kl1 metamath_source.kl1 metamath_db.kl1 kml_string.kl1 metamath_files.kl1 metamath_main.kl1) tools/klic-strict.sh Makefile
+$(BUILD_DIR)/metamath: $(addprefix src/,$(COMMON) metamath_replay.kl1 metamath_source.kl1 metamath_db.kl1 kml_string.kl1 kml_table.kl1 metamath_files.kl1 metamath_main.kl1) tools/klic-strict.sh Makefile
 	mkdir -p "$(BUILD_DIR)/metamath-src" && cp $(filter %.kl1,$^) "$(BUILD_DIR)/metamath-src/" && cd "$(BUILD_DIR)/metamath-src" && \
-	  $(STRICT) -o ../metamath $(COMMON) metamath_replay.kl1 metamath_source.kl1 metamath_db.kl1 kml_string.kl1 metamath_files.kl1 metamath_main.kl1
+	  $(STRICT) -o ../metamath $(COMMON) metamath_replay.kl1 metamath_source.kl1 metamath_db.kl1 kml_string.kl1 kml_table.kl1 metamath_files.kl1 metamath_main.kl1
 
 $(BUILD_DIR)/mm0-binary: src/mm0_binary.kl1 src/mm0_names.kl1 src/mm0_formula.kl1 src/mm0_unify.kl1 src/mm0_replay.kl1 src/term.kl1 src/subst.kl1 test/mm0-binary.kl1 tools/klic-strict.sh Makefile
 	mkdir -p "$(BUILD_DIR)/mm0-binary-src" && cp $(filter %.kl1,$^) "$(BUILD_DIR)/mm0-binary-src/" && cd "$(BUILD_DIR)/mm0-binary-src" && \
@@ -154,9 +156,9 @@ $(BUILD_DIR)/mm0-check: $(addprefix src/,$(COMMON) mm0_binary.kl1 mm0_names.kl1 
 	mkdir -p "$(BUILD_DIR)/mm0-check-src" && cp $(filter %.kl1,$^) "$(BUILD_DIR)/mm0-check-src/" && cd "$(BUILD_DIR)/mm0-check-src" && \
 	  $(STRICT) -o ../mm0-check $(COMMON) mm0_binary.kl1 mm0_names.kl1 mm0_source.kl1 mm0_formula.kl1 mm0_elaborate.kl1 mm0_unify.kl1 mm0_replay.kl1 mm0_db.kl1 mm0_pair.kl1 mm0_main.kl1
 
-$(BUILD_DIR)/opentheory-read: src/mm0_binary.kl1 src/opentheory_source.kl1 src/opentheory_main.kl1 tools/klic-strict.sh Makefile
+$(BUILD_DIR)/opentheory-read: src/term.kl1 src/subst.kl1 src/mm0_binary.kl1 src/opentheory_source.kl1 src/opentheory_main.kl1 tools/klic-strict.sh Makefile
 	mkdir -p "$(BUILD_DIR)/opentheory-src" && cp $(filter %.kl1,$^) "$(BUILD_DIR)/opentheory-src/" && cd "$(BUILD_DIR)/opentheory-src" && \
-	  $(STRICT) -o ../opentheory-read mm0_binary.kl1 opentheory_source.kl1 opentheory_main.kl1
+	  $(STRICT) -o ../opentheory-read term.kl1 subst.kl1 mm0_binary.kl1 opentheory_source.kl1 opentheory_main.kl1
 
 OPENTHEORY_CHECK = term.kl1 subst.kl1 kml_runtime.kl1 kml_integer.kl1 kml_string.kl1 kml_table.kl1 mm0_binary.kl1 opentheory_source.kl1 opentheory_check_main.kl1
 $(BUILD_DIR)/opentheory-check: $(BUILD_DIR)/kmlc src/hol_kernel.kml src/opentheory_vm.kml $(addprefix src/,$(OPENTHEORY_CHECK)) tools/klic-strict.sh Makefile
@@ -164,3 +166,16 @@ $(BUILD_DIR)/opentheory-check: $(BUILD_DIR)/kmlc src/hol_kernel.kml src/opentheo
 	{ cat src/hol_kernel.kml src/opentheory_vm.kml && printf '\nOpenTheory.verify\n'; } | "$(BUILD_DIR)/kmlc" source > "$(BUILD_DIR)/opentheory-check-src/kml_program.kl1"
 	cp $(filter %.kl1,$^) "$(BUILD_DIR)/opentheory-check-src/"
 	cd "$(BUILD_DIR)/opentheory-check-src" && $(STRICT) -o ../opentheory-check $(OPENTHEORY_CHECK) kml_program.kl1
+
+$(BUILD_DIR)/pattern-unify: src/term.kl1 src/subst.kl1 src/pattern_unify.kl1 test/pattern-unify.kl1 tools/klic-strict.sh Makefile
+	mkdir -p "$(BUILD_DIR)/pattern-unify-src" && cp $(filter %.kl1,$^) "$(BUILD_DIR)/pattern-unify-src/" && cd "$(BUILD_DIR)/pattern-unify-src" && \
+	  $(STRICT) -o ../pattern-unify term.kl1 subst.kl1 pattern_unify.kl1 pattern-unify.kl1
+
+$(BUILD_DIR)/lambda-prolog: src/term.kl1 src/subst.kl1 src/pattern_unify.kl1 src/lambda_prolog.kl1 test/lambda-prolog.kl1 tools/klic-strict.sh Makefile
+	mkdir -p "$(BUILD_DIR)/lambda-prolog-src" && cp $(filter %.kl1,$^) "$(BUILD_DIR)/lambda-prolog-src/" && cd "$(BUILD_DIR)/lambda-prolog-src" && \
+	  $(STRICT) -o ../lambda-prolog term.kl1 subst.kl1 pattern_unify.kl1 lambda_prolog.kl1 lambda-prolog.kl1
+
+LPROLOG = $(COMMON) kml_string.kl1 pattern_unify.kl1 lambda_prolog.kl1 lambda_prolog_source.kl1 lambda_prolog_main.kl1
+$(BUILD_DIR)/lprolog: $(addprefix src/,$(LPROLOG)) tools/klic-strict.sh Makefile
+	mkdir -p "$(BUILD_DIR)/lprolog-src" && cp $(filter %.kl1,$^) "$(BUILD_DIR)/lprolog-src/" && cd "$(BUILD_DIR)/lprolog-src" && \
+	  $(STRICT) -o ../lprolog $(LPROLOG)

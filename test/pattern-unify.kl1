@@ -1,0 +1,66 @@
+:- module main.
+
+main :- true | unix:argv(Args), run(Args).
+
+run(["oracle"]) :- true |
+    klicio:klicio([stdin(normal(In)),stdout(normal(Out))]),
+    In = [gett(Cases)], oracle_cases(Cases, Out).
+run([]) :- true |
+    pattern_unify:unify(2, [eq(meta(0,[1]),lam(bound(2,[bound(0,[])])))], Captured),
+    capture(Captured, C),
+    pattern_unify:unify(2, [eq(meta(0,[0]),bound(1,[]))], Escape),
+    pattern_unify:unify(1, [eq(meta(0,[0]),rigid(f,[meta(0,[0])]))], Cyclic),
+    pattern_unify:unify(1, [eq(meta(0,[0,0]),rigid(a,[]))], Repeated),
+    pattern_unify:unify(1, [eq(meta(0,[0]),meta(0,[]))], Arity),
+    pattern_unify:unify(3, [eq(meta(0,[0,1]),meta(1,[1,2]))], Intersection),
+    intersection(Intersection, I),
+    pattern_unify:unify(2, [eq(meta(0,[0,1]),meta(0,[1,0]))], Same),
+    same(Same, S),
+    report(C, Escape, Cyclic, Repeated, Arity, I, S).
+
+capture(ok(Store), Out) :- true |
+    pattern_unify:resolve(meta(0,[0]), Store, Out).
+otherwise.
+capture(E, Out) :- true | Out = E.
+
+intersection(ok(Store), Out) :- true |
+    pattern_unify:refine(3, [eq(meta(0,[0,1]),bound(1,[]))], Store, Checked),
+    intersection_result(Checked, Store, Out).
+otherwise.
+intersection(E, Out) :- true | Out = E.
+
+intersection_result(ok(Next), Store, Out) :- true |
+    pattern_unify:resolve(meta(1,[1,2]), Next, Resolved),
+    pattern_unify:resolve(meta(1,[1,2]), Store, Prior),
+    Out = branch(Resolved,Prior).
+otherwise.
+intersection_result(E, _, Out) :- true | Out = E.
+
+same(ok(Store), Out) :- true |
+    pattern_unify:refine(2, [eq(meta(0,[0,1]),bound(0,[]))], Store, Out).
+otherwise.
+same(E, Out) :- true | Out = E.
+
+report(lam(bound(1,[bound(0,[])])), error(scope_escape), error(occurs_check),
+       error(invalid_pattern_spine), error(inconsistent_meta_arity),
+       branch(bound(1,[]),meta(-1,[1])), error(scope_escape)) :- true |
+    klicio:klicio([stdout(normal(Out))]), term:text("ok   pattern-unify", Out, [nl,fflush(_)]).
+otherwise.
+report(C, E, O, R, A, I, S) :- true |
+    klicio:klicio([stderr(normal(Out))]),
+    Out = [puttq(failure(C,E,O,R,A,I,S)),nl,fflush(Done)], stop(Done).
+
+stop(Done) :- wait(Done) | unix:exit(1).
+
+oracle_cases([], Out) :- true | Out = [fflush(_)].
+oracle_cases([case(Depth,Equations,Probes)|Rest], Out) :- true |
+    pattern_unify:unify(Depth, Equations, Checked), oracle_result(Checked, Probes, Row),
+    Out = [puttq(Row),nl|Tail], oracle_cases(Rest, Tail).
+
+oracle_result(error(E), _, Out) :- true | Out = error(E).
+oracle_result(ok(Store), Probes, Out) :- true |
+    oracle_resolve(Probes, Store, Results), Out = ok(Results).
+
+oracle_resolve([], _, Out) :- true | Out = [].
+oracle_resolve([T|Ts], Store, Out) :- true |
+    Out = [R|Rs], pattern_unify:resolve(T, Store, R), oracle_resolve(Ts, Store, Rs).

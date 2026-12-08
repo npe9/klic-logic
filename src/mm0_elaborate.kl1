@@ -23,6 +23,8 @@ advance(ok(emit(Decl),Env), _, Rest, Sorts, Flags, N, Out) :- true |
 
 elaborate(term(Args,Sort), Name, Env, _, Out) :- true |
     arg_sorts(Args, S), publish(Env, Name, S, Sort, term(Name,S,Sort), Out).
+elaborate(opaque_definition(Args,Sort), Name, Env, _, Out) :- true |
+    arg_sorts(Args, S), publish(Env, Name, S, Sort, opaque_definition(Name,S,Sort), Out).
 elaborate(definition(Args,Sort,Body), Name, Env, _, Out) :- true |
     variables(Args, 0, Vars), arg_sorts(Args, S),
     mm0_formula:read(Body, Vars, Env, Parsed), define(Parsed, Name, S, Sort, Env, Out).

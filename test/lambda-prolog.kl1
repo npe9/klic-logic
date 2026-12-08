@@ -1,0 +1,30 @@
+:- module main.
+
+main :- true |
+    A = rigid(a,[]), B = rigid(b,[]), X = var(x,[]),
+    Program = [clause([],rigid(p,[A]),true),clause([],rigid(p,[B]),true)],
+    lambda_prolog:prove(Program,
+        sigma(x,and(call(rigid(p,[X])),and(equal(X,B),observe(X)))), 40, Backtrack),
+    lambda_prolog:prove([],sigma(x,pi(a,equal(X,eigen(a,[])))), 12, Escape),
+    lambda_prolog:prove([],pi(a,sigma(x,and(equal(X,eigen(a,[])),observe(X)))), 12, Scoped),
+    Fact = clause([],rigid(p,[eigen(a,[])]),true),
+    lambda_prolog:prove([], pi(a,imply(Fact,pi(b,call(rigid(p,[eigen(a,[])]))))), 20, Nested),
+    lambda_prolog:prove([],and(imply(clause([],rigid(p,[A]),true),call(rigid(p,[A]))),
+        call(rigid(p,[A]))), 20, Discharged),
+    F = lam(var(f,[0])), FX = lam(rigid(s,[bound(0,[])])),
+    lambda_prolog:prove([],sigma(f,and(equal(F,FX),observe(F))), 20, Pattern),
+    Generic = [clause([x],rigid(p,[X]),true)],
+    lambda_prolog:prove(Generic,pi(a,call(rigid(p,[eigen(a,[])]))), 15, Raised),
+    lambda_prolog:prove(Generic,and(call(rigid(p,[A])),call(rigid(p,[B]))), 20, Fresh),
+    lambda_prolog:prove([],or(and(true,true),true), 2, Limited),
+    report(Backtrack, Escape, Scoped, Nested, Discharged, Pattern, Raised, Fresh, Limited).
+
+report(yes([at(0,rigid(b,[]))]), no, yes([at(1,bound(0,[]))]), yes([]), no,
+       yes([at(0,lam(rigid(s,[bound(0,[])])))]), yes([]), yes([]), limit) :- true |
+    klicio:klicio([stdout(normal(Out))]), term:text("ok   lambda-prolog", Out, [nl,fflush(_)]).
+otherwise.
+report(A,B,C,D,E,F,G,H,I) :- true |
+    klicio:klicio([stderr(normal(Out))]), Out = [puttq(failure(A,B,C,D,E,F,G,H,I)),nl,fflush(Done)],
+    stop(Done).
+
+stop(Done) :- wait(Done) | unix:exit(1).

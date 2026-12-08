@@ -199,6 +199,8 @@ binder_next(false, Name, Names, Sort, Id, Rest, Seen, Rev, Sorts, Out) :- true |
 declaration_tail(error(E), _, _, Out) :- true | Out = error(E).
 declaration_tail(ok(Args,[token(_,word(Sort))|Rest]), term, Sorts, Out) :- true |
     sort_id(Sort, Sorts, Id), term_arrow(Id, Sort, Rest, Args, Sorts, Out).
+declaration_tail(ok(Args,[token(_,word(Sort))]), def, Sorts, Out) :- true |
+    sort_id(Sort, Sorts, Id), opaque_header(Id, Sort, Args, Out).
 declaration_tail(ok(Args,[token(_,word(Sort)),token(_,punct(61)),token(_,math(Body))]), def, Sorts, Out) :- true |
     sort_id(Sort, Sorts, Id), definition_header(Id, Sort, Args, Body, Out).
 declaration_tail(ok(Args,Tokens), axiom, _, Out) :- true |
@@ -215,6 +217,9 @@ term_arrow(some(Id), _, [token(_,punct(62)),token(_,word(Sort))|Rest], Args, Sor
     term_arrow(Next, Sort, Rest, More, Sorts, Out).
 otherwise.
 term_arrow(_, _, _, _, _, Out) :- true | Out = error(invalid_term_signature).
+
+opaque_header(none, Sort, _, Out) :- true | Out = error(unknown_sort(Sort)).
+opaque_header(some(Id), _, Args, Out) :- true | Out = ok(opaque_definition(Args,Id)).
 
 definition_header(none, Sort, _, _, Out) :- true | Out = error(unknown_sort(Sort)).
 definition_header(some(Id), _, Args, Body, Out) :- true | Out = ok(definition(Args,Id,Body)).

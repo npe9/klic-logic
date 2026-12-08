@@ -1,0 +1,185 @@
+% Bounded depth-first search over elaborated lambda Prolog goals.
+% Goal binders have lexical names. Term lambdas use de Bruijn indices.
+% A metavariable's spine is its explicit term-lambda arguments followed
+% by the eigenvariables visible at its introduction.
+:- module lambda_prolog.
+
+prove(Program, Goal, Fuel, Out) :- integer(Fuel), Fuel >= 0 |
+    program(Program, Clauses, Ready),
+    start(Ready, Clauses, Goal, Fuel, Out).
+otherwise.
+prove(_, _, _, Out) :- true | Out = error(invalid_fuel).
+
+program([], Clauses, Ready) :- true | Clauses = [], Ready = ok.
+program([clause(Names,H,G)|Rest], Clauses, Ready) :- true |
+    Clauses = [rule(Names,H,G,[])|Tail], program(Rest, Tail, Ready).
+otherwise.
+program(_, _, Ready) :- true | Ready = error(invalid_program).
+
+start(error(E), _, _, _, Out) :- true | Out = error(E).
+start(ok, Clauses, Goal, Fuel, Out) :- true |
+    search([goal(Goal,0,[],Clauses)], state(store([],[],0),0,[]), Fuel, Out, _).
+
+search([], state(Store,_,Observed), Fuel, Out, Left) :- true |
+    answers(Observed, Store, [], Values), Out = yes(Values), Left = Fuel.
+search([_|_], _, 0, Out, Left) :- true | Out = limit, Left = 0.
+search([goal(G,D,Env,Program)|Rest], State, Fuel, Out, Left) :- Fuel > 0 |
+    More := Fuel - 1, step(G,D,Env,Program,Rest,State,More,Out,Left).
+
+step(true, _, _, _, Rest, State, Fuel, Out, Left) :- true |
+    search(Rest, State, Fuel, Out, Left).
+step(fail, _, _, _, _, _, Fuel, Out, Left) :- true | Out = no, Left = Fuel.
+step(and(A,B), D, Env, P, Rest, State, Fuel, Out, Left) :- true |
+    search([goal(A,D,Env,P),goal(B,D,Env,P)|Rest], State, Fuel, Out, Left).
+step(or(A,B), D, Env, P, Rest, State, Fuel, Out, Left) :- true |
+    search([goal(A,D,Env,P)|Rest], State, Fuel, First, Remaining),
+    alternative(First, [goal(B,D,Env,P)|Rest], State, Remaining, Out, Left).
+step(pi(Name,G), D, Env, P, Rest, State, Fuel, Out, Left) :- atom(Name) |
+    More := D + 1, search([goal(G,More,[bind(Name,eigen(D))|Env],P)|Rest], State, Fuel, Out, Left).
+step(sigma(Name,G), D, Env, P, Rest, state(S,N,Observed), Fuel, Out, Left) :-
+    atom(Name), N < 67108863 |
+    Next := N + 1,
+    search([goal(G,D,[bind(Name,variable(N,D))|Env],P)|Rest], state(S,Next,Observed), Fuel, Out, Left).
+step(imply(clause(Names,H,B),G), D, Env, P, Rest, State, Fuel, Out, Left) :- true |
+    search([goal(G,D,Env,[rule(Names,H,B,Env)|P])|Rest], State, Fuel, Out, Left).
+step(equal(A,B), D, Env, _, Rest, state(S,N,Observed), Fuel, Out, Left) :- true |
+    lower(A, Env, D, 0, L), lower(B, Env, D, 0, R),
+    unify(L, R, D, S, Checked), continue(Checked, Rest, N, Observed, Fuel, Out, Left).
+step(call(A), D, Env, P, Rest, State, Fuel, Out, Left) :- true |
+    lower(A, Env, D, 0, Term), call(Term, P, P, D, Rest, State, Fuel, Out, Left).
+step(observe(A), D, Env, _, Rest, State, Fuel, Out, Left) :- true |
+    lower(A, Env, D, 0, Term), observe(Term, D, Rest, State, Fuel, Out, Left).
+otherwise.
+step(_, _, _, _, _, _, Fuel, Out, Left) :- true | Out = error(invalid_goal), Left = Fuel.
+
+alternative(no, Rest, State, Fuel, Out, Left) :- true | search(Rest, State, Fuel, Out, Left).
+otherwise.
+alternative(Result, _, _, Fuel, Out, Left) :- true | Out = Result, Left = Fuel.
+
+continue(ok(Store), Rest, N, Obs, Fuel, Out, Left) :- true |
+    search(Rest, state(Store,N,Obs), Fuel, Out, Left).
+continue(error(E), _, _, _, Fuel, Out, Left) :- true |
+    failure(E, Out), Left = Fuel.
+
+failure(rigid_mismatch, Out) :- true | Out = no.
+failure(rigid_arity_mismatch, Out) :- true | Out = no.
+failure(scope_escape, Out) :- true | Out = no.
+failure(occurs_check, Out) :- true | Out = no.
+otherwise.
+failure(E, Out) :- true | Out = error(E).
+
+unify(error(E), _, _, _, Out) :- true | Out = error(E).
+unify(ok(_), error(E), _, _, Out) :- true | Out = error(E).
+unify(ok(L), ok(R), D, Store, Out) :- true |
+    pattern_unify:normalize(L,Store,Left), pattern_unify:normalize(R,Store,Right),
+    unify_normal(Left,Right,D,Store,Out).
+
+unify_normal(error(E), _, _, _, Out) :- true | Out = error(E).
+unify_normal(ok(_), error(E), _, _, Out) :- true | Out = error(E).
+unify_normal(ok(L),ok(R),D,Store,Out) :- true | pattern_unify:refine(D,[eq(L,R)],Store,Out).
+
+call(error(E), _, _, _, _, _, Fuel, Out, Left) :- true | Out = error(E), Left = Fuel.
+call(ok(Term), Rules, Program, D, Rest, State, Fuel, Out, Left) :- true |
+    clauses(Rules, Program, Term, D, Rest, State, Fuel, Out, Left).
+
+clauses([], _, _, _, _, _, Fuel, Out, Left) :- true | Out = no, Left = Fuel.
+clauses([_|_], _, _, _, _, _, 0, Out, Left) :- true | Out = limit, Left = 0.
+clauses([rule(Names,H,B,Closure)|Later], P, Term, D, Rest, state(S,N,Obs), Fuel, Out, Left) :-
+    Fuel > 0 |
+    More := Fuel - 1, allocate(Names, D, N, Closure, Allocated),
+    try_clause(Allocated,H,B,P,Term,D,Rest,S,Obs,More,First,Remaining),
+    next_clause(First,Later,P,Term,D,Rest,state(S,N,Obs),Remaining,Out,Left).
+
+try_clause(error(E), _, _, _, _, _, _, _, _, Fuel, Out, Left) :- true |
+    Out = error(E), Left = Fuel.
+try_clause(ok(Env,N), H, B, P, Term, D, Rest, S, Obs, Fuel, Out, Left) :- true |
+    lower(H,Env,D,0,Head), unify(ok(Term),Head,D,S,Checked),
+    continue(Checked,[goal(B,D,Env,P)|Rest],N,Obs,Fuel,Out,Left).
+
+next_clause(no, Later, P, T, D, Rest, State, Fuel, Out, Left) :- true |
+    clauses(Later,P,T,D,Rest,State,Fuel,Out,Left).
+otherwise.
+next_clause(Result, _, _, _, _, _, _, Fuel, Out, Left) :- true | Out = Result, Left = Fuel.
+
+allocate([], _, N, Env, Out) :- true | Out = ok(Env,N).
+allocate([Name|Names], D, N, Env, Out) :- atom(Name), N < 67108863 |
+    Next := N + 1, allocate(Names,D,Next,[bind(Name,variable(N,D))|Env],Out).
+otherwise.
+allocate(_, _, _, _, Out) :- true | Out = error(invalid_clause_quantifiers).
+
+observe(error(E), _, _, _, Fuel, Out, Left) :- true | Out = error(E), Left = Fuel.
+observe(ok(T), D, Rest, state(S,N,Obs), Fuel, Out, Left) :- true |
+    pattern_unify:refine(D,[eq(T,T)],S,Checked), continue(Checked,Rest,N,[at(D,T)|Obs],Fuel,Out,Left).
+
+answers([], _, Acc, Out) :- true | Out = Acc.
+answers([at(D,T)|Rest], Store, Acc, Out) :- true |
+    pattern_unify:resolve(T, Store, Value), answers(Rest,Store,[at(D,Value)|Acc],Out).
+
+lower(apply(F,Args), Env, D, K, Out) :- true |
+    lower(F,Env,D,K,Head), lower_args(Args,Env,D,K,Actual), lower_apply(Head,Actual,Out).
+lower(lam(T), Env, D, K, Out) :- true |
+    Next := K + 1, lower(T,Env,D,Next,Body), wrap(lam,Body,Out).
+lower(rigid(Name,Args), Env, D, K, Out) :- atom(Name) |
+    lower_args(Args,Env,D,K,Lowered), wrap(rigid(Name),Lowered,Out).
+lower(bound(I,Args), Env, D, K, Out) :- integer(I), I >= 0, I < K |
+    lower_args(Args,Env,D,K,Lowered), wrap(bound(I),Lowered,Out).
+lower(eigen(Name,Args), Env, D, K, Out) :- atom(Name) |
+    lookup(Name,Env,Found), lower_eigen(Found,Args,Env,D,K,Out).
+lower(var(Name,Args), Env, D, K, Out) :- atom(Name) |
+    lookup(Name,Env,Found), local_indices(Args,K,[],Checked), lower_var(Found,Checked,D,K,Out).
+otherwise.
+lower(_, _, _, _, Out) :- true | Out = error(invalid_term).
+
+lower_apply(error(E), _, Out) :- true | Out = error(E).
+lower_apply(ok(_), error(E), Out) :- true | Out = error(E).
+lower_apply(ok(F), ok(Args), Out) :- true | Out = ok(apply(F,Args)).
+
+lookup(_, [], Out) :- true | Out = none.
+lookup(Name, [bind(Name,Value)|_], Out) :- true | Out = Value.
+otherwise.
+lookup(Name, [_|Rest], Out) :- true | lookup(Name,Rest,Out).
+
+lower_eigen(eigen(Level), Args, Env, D, K, Out) :- true |
+    I := K + D - Level - 1, lower_args(Args,Env,D,K,Lowered), wrap(bound(I),Lowered,Out).
+otherwise.
+lower_eigen(_, _, _, _, _, Out) :- true | Out = error(unknown_eigenvariable).
+
+local_indices([], _, _, Out) :- true | Out = ok([]).
+local_indices([I|Rest], K, Seen, Out) :- integer(I), I >= 0, I < K |
+    lookup(I,Seen,Found), local_index(Found,I,Rest,K,Seen,Out).
+otherwise.
+local_indices(_, _, _, Out) :- true | Out = error(invalid_pattern_spine).
+
+local_index(none, I, Rest, K, Seen, Out) :- true |
+    local_indices(Rest,K,[bind(I,used)|Seen],Tail), wrap(cons(I),Tail,Out).
+local_index(used, _, _, _, _, Out) :- true | Out = error(invalid_pattern_spine).
+
+lower_var(_, error(E), _, _, Out) :- true | Out = error(E).
+lower_var(variable(N,Scope), ok(Args), D, K, Out) :- true |
+    Start := D + K - Scope, End := D + K, eigen_indices(Start,End,Visible),
+    append(Args,Visible,Spine), Out = ok(meta(N,Spine)).
+otherwise.
+lower_var(_, _, _, _, Out) :- true | Out = error(unknown_metavariable).
+
+eigen_indices(I, I, Out) :- true | Out = [].
+eigen_indices(I, End, Out) :- I < End |
+    Out = [I|Rest], Next := I + 1, eigen_indices(Next,End,Rest).
+
+append([], Tail, Out) :- true | Out = Tail.
+append([X|Xs], Tail, Out) :- true | Out = [X|Rest], append(Xs,Tail,Rest).
+
+lower_args([], _, _, _, Out) :- true | Out = ok([]).
+lower_args([T|Ts], Env, D, K, Out) :- true |
+    lower(T,Env,D,K,Head), lower_rest(Head,Ts,Env,D,K,Out).
+otherwise.
+lower_args(_, _, _, _, Out) :- true | Out = error(invalid_term_arguments).
+
+lower_rest(error(E), _, _, _, _, Out) :- true | Out = error(E).
+lower_rest(ok(T), Ts, Env, D, K, Out) :- true |
+    lower_args(Ts,Env,D,K,Tail), wrap(cons(T),Tail,Out).
+
+wrap(_, error(E), Out) :- true | Out = error(E).
+wrap(lam, ok(T), Out) :- true | Out = ok(lam(T)).
+wrap(rigid(N), ok(Args), Out) :- true | Out = ok(rigid(N,Args)).
+wrap(bound(I), ok(Args), Out) :- true | Out = ok(bound(I,Args)).
+wrap(cons(X), ok(Xs), Out) :- true | Out = ok([X|Xs]).

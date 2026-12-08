@@ -1,0 +1,25 @@
+let n = LfConst("nat") in
+let q = LfConst("q") in
+let f = LfConst("f") in
+let g = LfConst("g") in
+let proof = LfConst("w") in
+let x = LfVar(LfZero) in
+let outer = LfVar(LfSucc(LfZero)) in
+let fun_type = LfPi(n,n) in
+let qf = LfApp(q,f) in
+let declarations = LfDeclare("nat",LfType,LfDeclare("f",fun_type,
+    LfDeclare("g",LfPi(n,fun_type),LfDeclare("q",LfPi(fun_type,LfType),
+    LfDeclare("w",qf,LfEmpty))))) in
+match LF.signature_of declarations with
+| LfError -> false
+| LfOk(env) ->
+    let eta = LfLam(n,LfApp(f,x)) in
+    let dependent = LfPi(fun_type,LfPi(LfApp(q,LfLam(n,LfApp(outer,x))),LfApp(q,outer))) in
+    let uses_binder = LfLam(n,LfApp(LfApp(g,x),x)) in
+    match LF.check env proof (LfApp(q,eta)) with
+    | false -> false
+    | true -> (match LF.check env proof (LfApp(q,uses_binder)) with
+        | true -> false
+        | false ->
+            let transport = LfLam(fun_type,LfLam(LfApp(q,x),x)) in
+            LF.check env transport dependent)

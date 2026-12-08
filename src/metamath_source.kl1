@@ -6,6 +6,24 @@
 read(Bytes, Result) :- true |
     tokens(Bytes, 0, Stream, Status), parse_tokens(Status, Stream, Result).
 
+% The lexer advances a single block cursor instead of retaining byte I/O goals.
+read_input(In, Result) :- true | read(input(In), Result).
+
+input_byte(input(In), Bytes) :- true |
+    In = [fread(16384, Text)|Rest], input_block(Text, Rest, Bytes).
+input_byte(block(Text,I,Length,In), Bytes) :- I < Length, string_element(Text,I,B) |
+    Next := I + 1, Bytes = [B|block(Text,Next,Length,In)].
+input_byte(block(_,I,Length,In), Bytes) :- I =:= Length |
+    input_byte(input(In), Bytes).
+
+input_block(Text, In, Bytes) :- string(Text,Length,8), Length > 0 |
+    input_byte(block(Text,0,Length,In), Bytes).
+input_block(Text, In, Bytes) :- string(Text,0,8) | Bytes = [], In = [].
+
+tokens(input(In), At, Stream, Status) :- true |
+    input_byte(input(In), Bytes), tokens(Bytes, At, Stream, Status).
+tokens(block(Text,I,Length,In), At, Stream, Status) :- true |
+    input_byte(block(Text,I,Length,In), Bytes), tokens(Bytes, At, Stream, Status).
 tokens([], _, Stream, Status) :- true | Stream = [], Status = ok.
 tokens([C|Rest], At, Stream, Status) :- C =:= 32 |
     Next := At + 1, tokens(Rest, Next, Stream, Status).
@@ -17,6 +35,10 @@ tokens([C|Rest], At, Stream, Status) :- C >= 33, C =< 126 |
 otherwise.
 tokens([C|_], At, _, Status) :- true | Status = error(source(At,invalid_byte(C))).
 
+word(input(In), At, Codes, Remaining, End) :- true |
+    input_byte(input(In), Bytes), word(Bytes, At, Codes, Remaining, End).
+word(block(Text,I,Length,In), At, Codes, Remaining, End) :- true |
+    input_byte(block(Text,I,Length,In), Bytes), word(Bytes, At, Codes, Remaining, End).
 word([C|Rest], At, Codes, Remaining, End) :- C >= 33, C =< 126 |
     Codes = [C|Tail], Next := At + 1, word(Rest, Next, Tail, Remaining, End).
 otherwise.
@@ -42,6 +64,10 @@ otherwise.
 emit_token(Kind, At, Stream, Status, Remaining, End) :- true |
     Stream = [token(At,Kind)|Rest], tokens(Remaining, End, Rest, Status).
 
+comment(input(In), At, Start, Stream, Status) :- true |
+    input_byte(input(In), Bytes), comment(Bytes, At, Start, Stream, Status).
+comment(block(Text,I,Length,In), At, Start, Stream, Status) :- true |
+    input_byte(block(Text,I,Length,In), Bytes), comment(Bytes, At, Start, Stream, Status).
 comment([], _, Start, _, Status) :- true | Status = error(source(Start,unclosed_comment)).
 comment([C|Rest], At, Start, Stream, Status) :- C =:= 32 |
     Next := At + 1, comment(Rest, Next, Start, Stream, Status).

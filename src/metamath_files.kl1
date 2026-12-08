@@ -4,7 +4,7 @@
 :- module metamath_files.
 
 stdin(In, Result) :- true |
-    read_bytes(In, Bytes), metamath_source:read(Bytes, Parsed),
+    metamath_source:read_input(In, Parsed),
     root(Parsed, stdin, [], [], Result).
 
 file(Name, Result) :- string(Name,_,8) |
@@ -77,14 +77,9 @@ load(Path, Parsed) :- true |
     klicio:klicio([read_open(Name,Opened)]), read_opened(Opened, Parsed).
 
 read_opened(normal(In), Parsed) :- true |
-    read_bytes(In, Bytes), metamath_source:read(Bytes, Parsed).
+    metamath_source:read_input(In, Parsed).
 otherwise.
 read_opened(_, Parsed) :- true | Parsed = error(cannot_open_database).
-
-read_bytes(In, Bytes) :- true | In = [getc(Byte)|Rest], read_byte(Byte, Rest, Bytes).
-read_byte(-1, Rest, Bytes) :- true | Rest = [], Bytes = [].
-read_byte(Byte, Rest, Bytes) :- Byte >= 0 |
-    Bytes = [Byte|Tail], read_bytes(Rest, Tail).
 
 append([], Tail, Out) :- true | Out = Tail.
 append([X|Xs], Tail, Out) :- true | Out = [X|Rest], append(Xs, Tail, Rest).

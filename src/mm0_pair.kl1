@@ -3,17 +3,18 @@
 :- module mm0_pair.
 
 verify(Spec, Binary, Out) :- true |
-    mm0_db:verify(Binary, Verified), mm0_elaborate:read(Spec, Source),
-    mm0_binary:read(Binary, Layout), mm0_binary:declarations(Binary, Tables),
-    mm0_binary:statements(Binary, Frames), mm0_names:public_names(Binary, Names),
-    prepare(Verified, Source, Layout, Tables, Frames, Names, Binary, Out).
+    mm0_elaborate:read(Spec, Source),
+    mm0_binary:read(Binary, Layout), mm0_binary:declarations_from(Layout, Binary, Data, Tables),
+    mm0_binary:from_container(Layout, Binary, Frames), mm0_names:names_from(Layout, Frames, Binary, Names),
+    mm0_binary:data_index(Layout, Binary, Data),
+    mm0_db:verify_framed(Layout, Tables, Frames, Data, Verified),
+    prepare(Verified, Source, Layout, Tables, Frames, Names, Data, Out).
 
 prepare(error(E), _, _, _, _, _, _, Out) :- true | Out = error(E).
 prepare(ok(_), error(E), _, _, _, _, _, Out) :- true | Out = error(E).
 prepare(ok(_), ok(_), _, _, _, error(E), _, Out) :- true | Out = error(E).
-prepare(ok(N), ok(Source), ok(container(header(_,_,_,_,_,Proof,_),_)), ok(Tables), ok(Frames),
-        ok(Names), Binary, Out) :- true |
-    mm0_binary:take(Proof, Binary, Data, _),
+prepare(ok(N), ok(Source), ok(_), ok(Tables), ok(Frames),
+        ok(Names), Data, Out) :- true |
     walk(Frames, Tables, Names, Source, environment(0,[],[]), Data, Checked),
     verified(Checked, N, Out).
 
@@ -41,6 +42,10 @@ match_declaration(4, Name, sort(Name,Flags), tables([sort(Flags)|S],T,H), Env, _
 match_declaration(5, Name, term(Name,Sorts,Ret), tables(S,[term_decl(Args,arg(Ret,free,[]),0,P)|T],H),
                   Env, _, Out) :- true |
     args_match(Args, Sorts, Valid), Decl = term_decl(Args,arg(Ret,free,[]),0,P),
+    matched_term(Valid, Decl, Name, tables(S,T,H), Env, Out).
+match_declaration(5, Name, opaque_definition(Name,Sorts,Ret),
+                  tables(S,[term_decl(Args,arg(Ret,free,[]),1,P)|T],H), Env, _, Out) :- true |
+    args_match(Args, Sorts, Valid), Decl = term_decl(Args,arg(Ret,free,[]),1,P),
     matched_term(Valid, Decl, Name, tables(S,T,H), Env, Out).
 match_declaration(5, Name, definition(Name,Sorts,Ret,Body), tables(S,[term_decl(Args,arg(Ret,free,[]),1,P)|T],H),
                   Env, Data, Out) :- true |
@@ -75,7 +80,7 @@ matched_term(true, Decl, Name, Tables, Env, Out) :- true |
 
 definition(false, _, _, _, _, _, _, Out) :- true | Out = error(public_argument_mismatch).
 definition(true, Args, Ret, P, Body, Data, environment(_,Terms,Names), Out) :- true |
-    mm0_binary:skip(P, Data, Bytes), mm0_unify:definition(Bytes, Args, Terms, Parsed),
+    mm0_binary:data_at(P, Data, Bytes), mm0_unify:definition(Bytes, Args, Terms, Parsed),
     definition_result(Parsed, Ret, Body, Names, Out).
 
 definition_result(error(E), _, _, _, Out) :- true | Out = error(E).
@@ -94,7 +99,7 @@ match_rule(Args, Sorts, P, Hyps, Conclusion, Tables, Env, Data, Out) :- true |
 rule(false, _, _, _, _, _, _, _, Out) :- true | Out = error(public_argument_mismatch).
 rule(true, Args, P, Hyps, Conclusion, Tables, Env, Data, Out) :- true |
     Env = environment(_,Terms,Names),
-    mm0_binary:skip(P, Data, Bytes), mm0_unify:theorem(Bytes, Args, Terms, Parsed),
+    mm0_binary:data_at(P, Data, Bytes), mm0_unify:theorem(Bytes, Args, Terms, Parsed),
     rule_result(Parsed, Hyps, Conclusion, Names, Tables, Env, Out).
 
 rule_result(error(E), _, _, _, _, _, Out) :- true | Out = error(E).

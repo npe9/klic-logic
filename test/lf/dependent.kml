@@ -1,0 +1,29 @@
+let n = LfConst("nat") in
+let z = LfConst("zero") in
+let one = LfConst("one") in
+let p = LfConst("p") in
+let w = LfConst("witness") in
+let x = LfVar(LfZero) in
+let outer = LfVar(LfSucc(LfZero)) in
+let pz = LfApp(p,z) in
+let px = LfApp(p,x) in
+let family = LfPi(n,LfType) in
+let dependent = LfPi(n,LfPi(px,LfApp(p,outer))) in
+let declarations = LfDeclare("nat",LfType,
+    LfDeclare("zero",n,LfDeclare("one",n,LfDeclare("p",family,
+    LfDeclare("witness",pz,LfDeclare("transport",dependent,LfEmpty)))))) in
+match LF.signature_of declarations with
+| LfError -> false
+| LfOk(env) ->
+    let instantiated = LfApp(LfApp(LfConst("transport"),z),w) in
+    let redex = LfApp(LfApp(LfLam(n,LfLam(n,outer)),z),one) in
+    let proof = LfLam(n,LfLam(px,x)) in
+    (match LF.check env instantiated pz with
+    | false -> false
+    | true -> (match LF.check env proof dependent with
+        | false -> false
+        | true -> (match LF.check env w (LfApp(p,redex)) with
+            | false -> false
+            | true -> (match LF.check env (LfApp(LfConst("transport"),w)) (LfPi(pz,pz)) with
+                | true -> false
+                | false -> (match LF.check env x n with false -> true | true -> false)))))

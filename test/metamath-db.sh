@@ -96,6 +96,17 @@ test "$("$checker" "$scratch/root.mm")" = 'verified(1)'
 )
 printf 'ok   metamath-includes\n'
 
+# The comment opener and a formal token cross native file input blocks.
+awk 'BEGIN {
+    for (i=0; i<16383; ++i) printf " "
+    printf "$( "
+    for (i=0; i<16374; ++i) printf " "
+    print " $) $c wff |- $."
+    print "$v ph $. wph $f wff ph $. ax $a |- ph $. th $p |- ph $= wph ax $."
+}' > "$scratch/blocks.mm"
+test "$("$checker" "$scratch/blocks.mm")" = 'verified(1)'
+printf 'ok   metamath-input-blocks\n'
+
 fixture=$(dirname "$0")/metamath-upstream/demo0.mm
 test "$("$checker" "$fixture")" = 'verified(1)'
 corrupt=$(sed 's/a1 mp mp \$\./a1 mp $./' "$fixture")
@@ -106,3 +117,29 @@ test "$("$checker" "$slice")" = 'verified(1)'
 reject "$(sed 's/ABADCABEF/ABADCABDF/' "$slice")" 'essential_mismatch'
 printf 'ok   metamath-upstream-set-a1i\n'
 printf 'ok   metamath-db\n'
+
+# Pass the pinned set.mm path as a second argument to run the full replay gate.
+if [ "$#" -ge 2 ]; then
+    python3 - "$2" "$scratch/set-corrupt.mm" <<'PY'
+from hashlib import sha256
+from pathlib import Path
+import sys
+
+database = Path(sys.argv[1]).read_bytes()
+expected = "fd6d00168ded9a389b3945f55c697783fdf5d2694735578efa22997df0ce9ea3"
+if sha256(database).hexdigest() != expected:
+    raise SystemExit("Expected set.mm revision 22572c1dcbf0cdafb706813109f3791d853c9309")
+proof = b"idi $p |- ph $=\n      (  ) B $."
+if database.count(proof) != 1:
+    raise SystemExit("Expected exactly one original idi proof")
+Path(sys.argv[2]).write_bytes(database.replace(proof, proof.replace(b" B ", b" A ")))
+PY
+    test "$("$checker" -h 16m -H 128m "$2")" = 'verified(48595)'
+    if "$checker" -h 16m -H 128m "$scratch/set-corrupt.mm" > "$scratch/out" 2> "$scratch/err"; then
+        printf 'Corrupted set.mm proof accepted\n' >&2
+        exit 1
+    fi
+    test ! -s "$scratch/out"
+    grep -Fq 'at([105,100,105],conclusion_mismatch)' "$scratch/err"
+    printf 'ok   metamath-upstream-set-full\n'
+fi

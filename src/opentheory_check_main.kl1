@@ -2,22 +2,52 @@
 :- module main.
 
 main :- true |
-    klicio:klicio([stdin(normal(In)),stdout(normal(Out)),stderr(normal(Err))]),
+    klicio:klicio([stdout(normal(Out)),stderr(normal(Err))]),
+    unix:argv(Args), kml_program:run_state(Ready, Store),
+    options(Args, Ready, Store, Result), report(Result, Out, Err).
+
+options(["classical"|Files], Ready, Store, Result) :- true |
+    input(Files, Ready, Store, data('OtClassical',[]), Result).
+otherwise.
+options(Files, Ready, Store, Result) :- true |
+    input(Files, Ready, Store, data('OtStrict',[]), Result).
+
+input(_, error(E), _, _, Result) :- true | Result = error(E).
+input([], ok(Checker), Store, Classical, Result) :- true |
+    klicio:klicio([stdin(normal(In))]),
+    read(In, Checker, Store, _, Classical, Result).
+input([File|Rest], ok(Checker), Store, Classical, Result) :- true |
+    files([File|Rest], Checker, Store, Classical, Result).
+
+files([], _, _, _, Result) :- true | Result = ok.
+files([File|Rest], Checker, Store, Classical, Result) :- true |
+    klicio:klicio([read_open(File,Opened)]),
+    read_file(Opened, Checker, Store, Next, Classical, Checked),
+    next_file(Checked, File, Rest, Checker, Next, Classical, Result).
+
+read_file(normal(In), Checker, Store, Next, Classical, Result) :- true |
+    read(In, Checker, Store, Next, Classical, Result).
+otherwise.
+read_file(_, _, _, _, _, Result) :- true | Result = error(cannot_open_article).
+
+next_file(ok, _, Rest, Checker, Store, Classical, Result) :- true |
+    files(Rest, Checker, Store, Classical, Result).
+next_file(error(E), File, _, _, _, _, Result) :- true |
+    Result = error(in_file(File,E)).
+
+read(In, Checker, Store, Next, Classical, Result) :- true |
     bytes(In, Bytes), opentheory_source:read(Bytes, Parsed),
-    check(Parsed, Result), report(Result, Out, Err).
+    check(Parsed, Checker, Store, Next, Classical, Result).
 
 bytes(In, Bytes) :- true | In = [getc(B)|Rest], byte(B, Rest, Bytes).
 byte(-1, Rest, Bytes) :- true | Rest = [], Bytes = [].
 byte(B, Rest, Bytes) :- B >= 0 | Bytes = [B|More], bytes(Rest, More).
 
-check(error(E), Result) :- true | Result = error(E).
-check(ok(Tokens), Result) :- true |
-    encode(Tokens, Value), kml_program:run_state(Ready, Store),
-    invoke(Ready, Value, Store, Tokens, Result).
-
-invoke(ok(Checker), Value, Store, Tokens, Result) :- true |
-    kml_runtime:invoke(Checker, Value, Store, _, Checked), outcome(Checked, Tokens, Result).
-invoke(error(E), _, _, _, Result) :- true | Result = error(E).
+check(error(E), _, _, _, _, Result) :- true | Result = error(E).
+check(ok(Tokens), Checker, Store, Next, Classical, Result) :- true |
+    encode(Tokens, Value),
+    kml_runtime:invoke(Checker, data('OtRequest',[Classical,Value]), Store, Next, Checked),
+    outcome(Checked, Tokens, Result).
 
 encode([], Value) :- true | Value = data('OtEnd',[]).
 encode([at(_,Token)|Rest], Value) :- true |
@@ -28,12 +58,18 @@ token(command(Name), Out) :- true |
     atom_table:get_atom_string(Name, Text), kml_string:native_bytes(Text, Bytes),
     Out = data('OtCommand',[text(Bytes)]).
 token(integer(Sign,Digits), Out) :- true |
-    signed(Sign, Digits, Bytes), generic:new(string, Text, Bytes, 8),
-    kml_integer:literal_value(Text, Value), number(Value, Out).
+    canonical_digits(Digits, Canonical), signed(Sign, Canonical, Bytes),
+    Out = data('OtNumber',[text(Bytes)]).
+
+% Use a unique decimal spelling for each dictionary key, including zero.
+canonical_digits([48,D|Ds], Out) :- true | canonical_digits([D|Ds], Out).
+otherwise.
+canonical_digits(Digits, Out) :- true | Out = Digits.
 
 signed(positive, Digits, Bytes) :- true | Bytes = Digits.
+signed(negative, [48], Bytes) :- true | Bytes = [48].
+otherwise.
 signed(negative, Digits, Bytes) :- true | Bytes = [45|Digits].
-number(ok(Value), Out) :- true | Out = data('OtNumber',[Value]).
 
 outcome(ok(data('OtVerified',[])), _, Result) :- true | Result = ok.
 outcome(ok(data('OtInvalid',[exact(Number)])), Tokens, Result) :- true |

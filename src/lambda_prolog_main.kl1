@@ -1,0 +1,102 @@
+% Read one source module and one period-terminated query.
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In)),stdout(normal(Out)),stderr(normal(Err))]),
+    unix:argv(Args), request(Args,In,Result), report(Result,Out,Err).
+
+request([File], In, Result) :- true |
+    kml_string:native_bytes(File,Path), directory(Path,Directory),
+    load(File,Parsed), root(Parsed,Directory,Compiled),
+    bytes(In,Q), lambda_prolog_source:query(Q,Goal), run(Compiled,Goal,Result).
+otherwise.
+request(_, _, Result) :- true | Result = error(usage("lprolog FILE < QUERY")).
+
+load(File, Parsed) :- true |
+    klicio:klicio([read_open(File,Opened)]), source(Opened,Parsed).
+
+source(normal(Program), Out) :- true |
+    bytes(Program,P), lambda_prolog_source:program(P,Out).
+otherwise.
+source(_, Out) :- true | Out = error(cannot_open_module).
+
+root(error(E), _, Out) :- true | Out = error(E).
+root(ok(module_source(Name,Entries)), Dir, Out) :- true |
+    expand(Entries,Dir,[Name],[],_,Clauses,[],Status),
+    compiled(Status,Clauses,Out).
+
+compiled(error(E), _, Out) :- true | Out = error(E).
+compiled(ok, Clauses, Out) :- true | Out = ok(Clauses).
+
+expand([], _, _, Seen, Done, Out, Tail, Status) :- true |
+    Done = Seen, Out = Tail, Status = ok.
+expand([clause(V,H,B)|Rest], Dir, Active, Seen, Done, Out, Tail, Status) :- true |
+    Out = [clause(V,H,B)|More], expand(Rest,Dir,Active,Seen,Done,More,Tail,Status).
+expand([accumulate(Names)|Rest], Dir, Active, Seen, Done, Out, Tail, Status) :- true |
+    imports(Names,Dir,Active,Seen,Added,Out,More,Checked),
+    next_entries(Checked,Rest,Dir,Active,Added,Done,More,Tail,Status).
+
+next_entries(error(E), _, _, _, _, _, _, _, Status) :- true | Status = error(E).
+next_entries(ok, Rest, Dir, Active, Seen, Done, Out, Tail, Status) :- true |
+    expand(Rest,Dir,Active,Seen,Done,Out,Tail,Status).
+
+imports([], _, _, Seen, Done, Out, Tail, Status) :- true |
+    Done = Seen, Out = Tail, Status = ok.
+imports([Name|Names], Dir, Active, Seen, Done, Out, Tail, Status) :- true |
+    member(Name,Active,Cycle), member(Name,Seen,Already),
+    import_module(Cycle,Already,Name,Dir,Active,Seen,More,Out,After,Checked),
+    next_import(Checked,Names,Dir,Active,More,Done,After,Tail,Status).
+
+next_import(error(E), _, _, _, _, _, _, _, Status) :- true | Status = error(E).
+next_import(ok, Names, Dir, Active, Seen, Done, Out, Tail, Status) :- true |
+    imports(Names,Dir,Active,Seen,Done,Out,Tail,Status).
+
+import_module(true, _, Name, _, _, _, _, _, _, Status) :- true |
+    Status = error(accumulation_cycle(Name)).
+import_module(false, true, _, _, _, Seen, Done, Out, Tail, Status) :- true |
+    Done = Seen, Out = Tail, Status = ok.
+import_module(false, false, Name, Dir, Active, Seen, Done, Out, Tail, Status) :- true |
+    atom_table:get_atom_string(Name,N), kml_string:native_bytes(N,Bytes),
+    append(Bytes,[46,109,111,100],Base), append(Dir,Base,Path),
+    generic:new(string, File, Path, 8), load(File,Parsed),
+    imported(Parsed,Name,Dir,Active,Seen,Done,Out,Tail,Status).
+
+imported(ok(module_source(Name,Entries)), Name, Dir, Active, Seen, Done, Out, Tail, Status) :- true |
+    Done = [Name|More], expand(Entries,Dir,[Name|Active],Seen,More,Out,Tail,Status).
+imported(error(E), Name, _, _, _, _, _, _, Status) :- true | Status = error(in_module(Name,E)).
+otherwise.
+imported(ok(module_source(Actual,_)), Name, _, _, _, _, _, _, Status) :- true |
+    Status = error(module_name_mismatch(Name,Actual)).
+
+member(_, [], Out) :- true | Out = false.
+member(N, [N|_], Out) :- true | Out = true.
+otherwise.
+member(N, [_|Rest], Out) :- true | member(N,Rest,Out).
+
+directory(Path, Out) :- true |
+    reverse(Path,[],Reversed), drop_basename(Reversed,Suffix), reverse(Suffix,[],Out).
+
+drop_basename([], Out) :- true | Out = [].
+drop_basename([47|Rest], Out) :- true | Out = [47|Rest].
+otherwise.
+drop_basename([_|Rest], Out) :- true | drop_basename(Rest,Out).
+
+reverse([], Acc, Out) :- true | Out = Acc.
+reverse([X|Xs], Acc, Out) :- true | reverse(Xs,[X|Acc],Out).
+append([], Tail, Out) :- true | Out = Tail.
+append([X|Xs], Tail, Out) :- true | Out = [X|Rest], append(Xs,Tail,Rest).
+
+run(error(E), _, Out) :- true | Out = error(E).
+run(ok(_), error(E), Out) :- true | Out = error(E).
+run(ok(P), ok(G), Out) :- true | lambda_prolog:prove(P,G,100000,Out).
+
+bytes(In, Out) :- true | In = [getc(B)|Rest], byte(B,Rest,Out).
+byte(-1, Rest, Out) :- true | Rest = [], Out = [].
+byte(B, Rest, Out) :- B >= 0 | Out = [B|More], bytes(Rest,More).
+
+report(error(E), Out, Err) :- true |
+    Out = [], Err = [puttq(E),nl,fflush(Done)], stop(Done).
+otherwise.
+report(Result, Out, Err) :- true | Err = [], Out = [puttq(Result),nl,fflush(_)].
+
+stop(Done) :- wait(Done) | unix:exit(1).

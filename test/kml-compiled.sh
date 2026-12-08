@@ -294,6 +294,13 @@ source_rejects 'Table.put(Table.put(Table.empty(),"a",false),"b",())' 'type_mism
 source_rejects 'match Table.get(Table.empty(),"x") with Table.Found(x) -> x' 'nonexhaustive_match'
 printf 'ok   kml-table-rejections\n'
 
+lf=$(cat "$root/src/lf.kml")
+for fixture in dependent signature eta; do
+    run_sealed_source "$lf
+$(cat "$root/test/lf/$fixture.kml")"
+done
+printf 'ok   lf-dependent-types\n'
+
 hol=$(cat "$root/src/hol_kernel.kml")
 run_sealed_source "$hol
     match Hol.refl (Abstract(Bool,Bound(Zero))) with
@@ -348,6 +355,19 @@ run_sealed_source "$hol
                     | Rejected -> (match Hol.mk_comb t t with Rejected -> true | _ -> false)
                     | _ -> false)
                 | _ -> false)))"
+run_sealed_source "$hol
+    let partial = Apply(EqualityOperator(Bool),Truth) in
+    let body = Apply(Bound(Zero),Truth) in
+    let redex = Apply(Abstract(Arrow(Bool,Bool),body),partial) in
+    match Hol.beta redex with
+    | Accepted(th) -> (match Hol.conclusion th with
+        | Equal(_,Equal(Truth,Truth)) ->
+            (let a = TypeVar(\"A\") in
+             match Hol.apply (Apply(EqualityOperator(a),Truth)) Truth with
+             | Rejected -> true
+             | Accepted(_) -> false)
+        | _ -> false)
+    | Rejected -> false"
 printf 'ok   hol-kernel-equality-rules\n'
 
 run_sealed_source "$hol
@@ -431,6 +451,23 @@ run_sealed_source "$hol
             | Rejected -> (match Hol.define \"bad\" Truth with
                 | Accepted(_) -> true
                 | Rejected -> false)))"
+run_sealed_source "$hol
+    let x = Free(\"x\",Bool) in
+    match Hol.assume (Equal(x,Truth)) with
+    | Rejected -> false
+    | Accepted(first) -> (match Hol.assume (Equal(x,Equal(Truth,Truth))) with
+        | Rejected -> false
+        | Accepted(second) ->
+            let definitions = DefineVariable(\"first\",x,DefineVariable(\"second\",x,NoDefinitions)) in
+            match Hol.define_list definitions (Hol.deduct_antisym first second) with
+            | Accepted(_) -> false
+            | Rejected -> (match Hol.has_constant \"first\" with
+                | true -> false
+                | false -> (match Hol.has_constant \"second\" with
+                    | true -> false
+                    | false -> (match Hol.define_list (DefineVariable(\"first\",x,NoDefinitions)) first with
+                        | Rejected -> false
+                        | Accepted(th) -> Hol.matches (NoHypotheses) (Equal(Constant(\"first\",Bool),Truth)) th))))"
 printf 'ok   hol-kernel-conservative-definitions\n'
 
 article=$(cat "$root/src/hol_article.kml")

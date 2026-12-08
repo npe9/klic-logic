@@ -1,0 +1,359 @@
+% Source reader for the untyped, beta-normal lambda Prolog fragment.
+% Type and kind declarations are recognized as metadata. Applications
+% use juxtaposition; pattern arguments must be distinct lambda variables.
+:- module lambda_prolog_source.
+
+program(Bytes, Out) :- true | scan(Bytes,0,Tokens), program_tokens(Tokens,Out).
+query(Bytes, Out) :- true | scan(Bytes,0,Tokens), query_tokens(Tokens,Out).
+
+scan([], At, Out) :- true | Out = [token(At,eof)].
+scan([37|Rest], At, Out) :- true | Next := At + 1, line_comment(Rest,Next,Out).
+scan([47,42|Rest], At, Out) :- true | Next := At + 2, block_comment(Rest,Next,At,Out).
+scan([38,38|Rest], At, Out) :- true | emit(name(constant,'&&'),Rest,At,2,Out).
+scan([58,45|Rest], At, Out) :- true | emit(operator(rule),Rest,At,2,Out).
+scan([61,62|Rest], At, Out) :- true | emit(operator(imply),Rest,At,2,Out).
+scan([58,58|Rest], At, Out) :- true | emit(operator(cons),Rest,At,2,Out).
+scan([45,62|Rest], At, Out) :- true | emit(arrow,Rest,At,2,Out).
+otherwise.
+scan([C|Rest], At, Out) :- true |
+    classify(C,Kind), scan_byte(Kind,C,Rest,At,Out).
+
+classify(C, K) :- C >= 9, C =< 13 | K = space.
+classify(32, K) :- true | K = space.
+classify(C, K) :- C >= 65, C =< 90 | K = variable.
+classify(95, K) :- true | K = variable.
+classify(C, K) :- C >= 97, C =< 122 | K = constant.
+classify(C, K) :- C >= 48, C =< 57 | K = numeral.
+classify(40, K) :- true | K = punct(open).
+classify(41, K) :- true | K = punct(close).
+classify(46, K) :- true | K = punct(dot).
+classify(92, K) :- true | K = punct(lambda).
+classify(44, K) :- true | K = punct(operator(and)).
+classify(59, K) :- true | K = punct(operator(or)).
+classify(61, K) :- true | K = punct(operator(equal)).
+otherwise.
+classify(_, K) :- true | K = invalid.
+
+scan_byte(space, _, Rest, At, Out) :- true | Next := At + 1, scan(Rest,Next,Out).
+scan_byte(punct(T), _, Rest, At, Out) :- true | emit(T,Rest,At,1,Out).
+scan_byte(invalid, C, _, At, Out) :- true | Out = [bad(At,invalid_byte(C))].
+otherwise.
+scan_byte(Kind, C, Rest, At, Out) :- true |
+    Next := At + 1, word(Rest,Next,Kind,Codes,Tail,End),
+    generic:new(string, Text, [C|Codes], 8), atom_table:make_atom(Text,Name),
+    word_token(Kind,Name,T), Out = [token(At,T)|More], scan(Tail,End,More).
+
+word_token(numeral, Name, Out) :- true | Out = name(constant,Name).
+otherwise.
+word_token(Kind, Name, Out) :- true | Out = name(Kind,Name).
+
+word([C|Rest], At, numeral, Out, Tail, End) :- C >= 48, C =< 57 |
+    Next := At + 1, Out = [C|More], word(Rest,Next,numeral,More,Tail,End).
+word([C|Rest], At, Kind, Out, Tail, End) :- Kind \= numeral |
+    classify(C,Class), word_next(Class,C,Rest,At,Kind,Out,Tail,End).
+otherwise.
+word(Input, At, _, Out, Tail, End) :- true | Out = [], Tail = Input, End = At.
+
+word_next(variable, C, Rest, At, K, Out, Tail, End) :- true | word_char(C,Rest,At,K,Out,Tail,End).
+word_next(constant, C, Rest, At, K, Out, Tail, End) :- true | word_char(C,Rest,At,K,Out,Tail,End).
+word_next(numeral, C, Rest, At, K, Out, Tail, End) :- true | word_char(C,Rest,At,K,Out,Tail,End).
+word_next(_, 39, Rest, At, K, Out, Tail, End) :- true | word_char(39,Rest,At,K,Out,Tail,End).
+otherwise.
+word_next(_, C, Rest, At, _, Out, Tail, End) :- true | Out = [], Tail = [C|Rest], End = At.
+
+word_char(C, Rest, At, K, Out, Tail, End) :- true |
+    Next := At + 1, Out = [C|More], word(Rest,Next,K,More,Tail,End).
+
+emit(T, Rest, At, Width, Out) :- true |
+    Next := At + Width, Out = [token(At,T)|More], scan(Rest,Next,More).
+line_comment([], At, Out) :- true | scan([],At,Out).
+line_comment([10|Rest], At, Out) :- true | Next := At + 1, scan(Rest,Next,Out).
+otherwise.
+line_comment([_|Rest], At, Out) :- true | Next := At + 1, line_comment(Rest,Next,Out).
+
+block_comment([], _, Start, Out) :- true | Out = [bad(Start,unclosed_comment)].
+block_comment([42,47|Rest], At, _, Out) :- true | Next := At + 2, scan(Rest,Next,Out).
+otherwise.
+block_comment([_|Rest], At, Start, Out) :- true | Next := At + 1, block_comment(Rest,Next,Start,Out).
+
+program_tokens([token(_,name(constant,module)),token(_,name(constant,Name)),token(_,dot)|Rest], Out) :- true |
+    clauses(Rest,Parsed), module_result(Parsed,Name,Out).
+otherwise.
+program_tokens(Tokens, Out) :- true | clauses(Tokens,Parsed), module_result(Parsed,anonymous,Out).
+
+module_result(error(E), _, Out) :- true | Out = error(E).
+module_result(ok(Entries), Name, Out) :- true | Out = ok(module_source(Name,Entries)).
+
+clauses([token(_,eof)], Out) :- true | Out = ok([]).
+clauses([token(_,name(constant,type)),token(_,name(constant,_))|Rest], Out) :- true | metadata(Rest,Out).
+clauses([token(_,name(constant,kind)),token(_,name(constant,_))|Rest], Out) :- true | metadata(Rest,Out).
+clauses([token(_,name(constant,accumulate))|Rest], Out) :- true |
+    import_names(Rest,Parsed), import_list(Parsed,Out).
+otherwise.
+clauses(Tokens, Out) :- true | expression(Tokens,0,Parsed), clause_end(Parsed,Out).
+
+import_names([token(_,name(constant,N)),token(_,operator(and))|Rest], Out) :- true |
+    import_names(Rest,Parsed), import_prepend(Parsed,N,Out).
+import_names([token(_,name(constant,N)),token(_,dot)|Rest], Out) :- true |
+    Out = ok([N],Rest).
+otherwise.
+import_names(Tokens, Out) :- true | invalid(Tokens,invalid_accumulate,Out).
+
+import_prepend(error(E), _, Out) :- true | Out = error(E).
+import_prepend(ok(Names,Tail), N, Out) :- true | Out = ok([N|Names],Tail).
+
+import_list(error(E), Out) :- true | Out = error(E).
+import_list(ok(Names,Rest), Out) :- true | clauses(Rest,Tail), prepend(accumulate(Names),Tail,Out).
+
+metadata([token(_,dot)|Rest], Out) :- true | clauses(Rest,Out).
+metadata([token(_,name(_,_))|Rest], Out) :- true | metadata(Rest,Out).
+metadata([token(_,arrow)|Rest], Out) :- true | metadata(Rest,Out).
+metadata([token(_,open)|Rest], Out) :- true | metadata(Rest,Out).
+metadata([token(_,close)|Rest], Out) :- true | metadata(Rest,Out).
+otherwise.
+metadata(Tokens, Out) :- true | invalid(Tokens,invalid_metadata,Out).
+
+clause_end(error(E), Out) :- true | Out = error(E).
+clause_end(ok(T,[token(_,dot)|Rest]), Out) :- true |
+    clause(T,[],[],Parsed), add_clause(Parsed,Rest,Out).
+otherwise.
+clause_end(ok(_,Rest), Out) :- true | invalid(Rest,expected_period,Out).
+
+add_clause(error(E), _, Out) :- true | Out = error(E).
+add_clause(ok(R,Names), Rest, Out) :- true |
+    distinct(Names,[],Vars), quantify_clause(R,Vars,Clause),
+    clauses(Rest,Tail), prepend(Clause,Tail,Out).
+
+quantify_clause(clause([],H,B), Vars, Out) :- true |
+    clause_names(Vars,Names), Out = clause(Names,H,B).
+clause_names([], Out) :- true | Out = [].
+clause_names([free(N,_)|Vars], Out) :- true | Out = [N|Rest], clause_names(Vars,Rest).
+
+query_tokens(Tokens, Out) :- true | expression(Tokens,0,Parsed), query_end(Parsed,Out).
+query_end(error(E), Out) :- true | Out = error(E).
+query_end(ok(T,[token(_,dot),token(_,eof)]), Out) :- true |
+    goal(T,[],[],Parsed), query_goal(Parsed,Out).
+otherwise.
+query_end(ok(_,Rest), Out) :- true | invalid(Rest,expected_query_end,Out).
+
+query_goal(error(E), Out) :- true | Out = error(E).
+query_goal(ok(G,Names), Out) :- true |
+    distinct(Names,[],Vars), observations(Vars,Obs), quantify_query(Vars,and(G,Obs),Goal), Out = ok(Goal).
+observations([], Out) :- true | Out = true.
+observations([free(N,A)|Ns], Out) :- true |
+    observation(A,A,[],N,Term), Out = and(observe(Term),Tail), observations(Ns,Tail).
+
+observation(0, _, Args, N, Out) :- true | Out = var(N,Args).
+observation(Remaining, Arity, Args, N, Out) :- Remaining > 0 |
+    I := Arity - Remaining, Left := Remaining - 1,
+    Out = lam(Body), observation(Left,Arity,[I|Args],N,Body).
+quantify_query([], G, Out) :- true | Out = G.
+quantify_query([free(N,_)|Ns], G, Out) :- true | Out = sigma(N,Tail), quantify_query(Ns,G,Tail).
+
+% All supported infix operators associate to the right.
+precedence(rule, P) :- true | P = 1.
+precedence(or, P) :- true | P = 2.
+precedence(imply, P) :- true | P = 3.
+precedence(and, P) :- true | P = 4.
+precedence(equal, P) :- true | P = 5.
+precedence(cons, P) :- true | P = 6.
+
+expression(Tokens, Min, Out) :- true |
+    primary(Tokens,Head), application(Head,App), infix(App,Min,Out).
+
+primary([token(_,name(_,N)),token(_,lambda)|Rest], Out) :- true |
+    expression(Rest,0,Body), unary_lambda(Body,N,Out).
+otherwise.
+primary([token(_,name(K,N))|Rest], Out) :- true | Out = ok(id(K,N),Rest).
+primary([token(_,open)|Rest], Out) :- true |
+    expression(Rest,0,Body), close(Body,Out).
+otherwise.
+primary(Tokens, Out) :- true | invalid(Tokens,expected_term,Out).
+
+unary_lambda(error(E), _, Out) :- true | Out = error(E).
+unary_lambda(ok(B,Tail), N, Out) :- true | Out = ok(binder(N,B),Tail).
+close(error(E), Out) :- true | Out = error(E).
+close(ok(B,[token(_,close)|Rest]), Out) :- true | Out = ok(B,Rest).
+otherwise.
+close(ok(_,Rest), Out) :- true | invalid(Rest,expected_close,Out).
+
+application(error(E), Out) :- true | Out = error(E).
+application(ok(Head,Tail), Out) :- true | app_tail(Head,Tail,[],Out).
+app_tail(Head, [token(At,name(K,N))|Rest], Rev, Out) :- true |
+    primary([token(At,name(K,N))|Rest], Parsed), parsed_argument(Parsed,Head,Rev,Out).
+app_tail(Head, [token(At,open)|Rest], Rev, Out) :- true |
+    primary([token(At,open)|Rest], Parsed), parsed_argument(Parsed,Head,Rev,Out).
+otherwise.
+app_tail(Head,Tail,Rev,Out) :- true | reverse(Rev,[],Args), app(Head,Args,Tail,Out).
+
+parsed_argument(error(E), _, _, Out) :- true | Out = error(E).
+parsed_argument(ok(T,Rest), Head, Rev, Out) :- true | app_tail(Head,Rest,[T|Rev],Out).
+app(H, [], Tail, Out) :- true | Out = ok(H,Tail).
+app(H, [X|Xs], Tail, Out) :- true | Out = ok(application(H,[X|Xs]),Tail).
+
+infix(error(E), _, Out) :- true | Out = error(E).
+infix(ok(L,[token(At,operator(Op))|Rest]), Min, Out) :- true |
+    precedence(Op,P), infix_at(P,Min,L,Op,At,Rest,Out).
+otherwise.
+infix(ok(L,Tail), _, Out) :- true | Out = ok(L,Tail).
+
+infix_at(P, Min, L, Op, _, Rest, Out) :- P >= Min |
+    expression(Rest,P,Right), binary(Right,L,Op,Min,Out).
+infix_at(P, Min, L, Op, At, Rest, Out) :- P < Min |
+    Out = ok(L,[token(At,operator(Op))|Rest]).
+
+binary(error(E), _, _, _, Out) :- true | Out = error(E).
+binary(ok(R,Rest), L, Op, Min, Out) :- true | infix(ok(binary(Op,L,R),Rest),Min,Out).
+
+invalid([bad(At,E)|_], _, Out) :- true | Out = error(at(At,E)).
+invalid([token(At,_)|_], E, Out) :- true | Out = error(at(At,E)).
+
+reverse([], Acc, Out) :- true | Out = Acc.
+reverse([X|Xs], Acc, Out) :- true | reverse(Xs,[X|Acc],Out).
+
+clause(binary(rule,H,B), Scope, Bound, Out) :- true |
+    term(H,Scope,Bound,Head), goal(B,Scope,Bound,Body), make_clause(Head,Body,Out).
+otherwise.
+clause(H, Scope, Bound, Out) :- true |
+    term(H,Scope,Bound,Head), make_clause(Head,ok(true,[]),Out).
+
+make_clause(error(E), _, Out) :- true | Out = error(E).
+make_clause(ok(_,_), error(E), Out) :- true | Out = error(E).
+make_clause(ok(rigid(N,Args),A), ok(B,C), Out) :- true |
+    append(A,C,Names), Out = ok(clause([],rigid(N,Args),B),Names).
+otherwise.
+make_clause(_, _, Out) :- true | Out = error(invalid_clause_head).
+
+goal(id(constant,true), _, _, Out) :- true | Out = ok(true,[]).
+goal(id(constant,fail), _, _, Out) :- true | Out = ok(fail,[]).
+goal(application(id(constant,pi),[binder(N,B)]), Scope, Bound, Out) :- true |
+    goal(B,[scope(N,eigen)|Scope],Bound,Body), goal_wrap(pi(N),Body,Out).
+goal(application(id(constant,sigma),[binder(N,B)]), Scope, Bound, Out) :- true |
+    goal(B,[scope(N,meta)|Scope],Bound,Body), goal_wrap(sigma(N),Body,Out).
+goal(binary(and,L,R), Scope, Bound, Out) :- true |
+    goal(L,Scope,Bound,A), goal(R,Scope,Bound,B), goal_pair(and,A,B,Out).
+goal(binary(or,L,R), Scope, Bound, Out) :- true |
+    goal(L,Scope,Bound,A), goal(R,Scope,Bound,B), goal_pair(or,A,B,Out).
+goal(binary(imply,L,R), Scope, Bound, Out) :- true |
+    clause(L,Scope,Bound,A), goal(R,Scope,Bound,B), goal_pair(imply,A,B,Out).
+goal(binary(equal,L,R), Scope, Bound, Out) :- true |
+    term(L,Scope,Bound,A), term(R,Scope,Bound,B), goal_pair(equal,A,B,Out).
+otherwise.
+goal(T, Scope, Bound, Out) :- true |
+    term(T,Scope,Bound,Parsed), goal_wrap(call,Parsed,Out).
+
+goal_wrap(_, error(E), Out) :- true | Out = error(E).
+goal_wrap(pi(N), ok(B,V), Out) :- true | Out = ok(pi(N,B),V).
+goal_wrap(sigma(N), ok(B,V), Out) :- true | Out = ok(sigma(N,B),V).
+goal_wrap(call, ok(B,V), Out) :- true | Out = ok(call(B),V).
+goal_wrap(lam, ok(B,V), Out) :- true | Out = ok(lam(B),V).
+
+goal_pair(_, error(E), _, Out) :- true | Out = error(E).
+goal_pair(_, ok(_,_), error(E), Out) :- true | Out = error(E).
+goal_pair(Op, ok(A,V), ok(B,W), Out) :- true |
+    goal_node(Op,A,B,Node), append(V,W,Names), Out = ok(Node,Names).
+
+goal_node(and,A,B,Out) :- true | Out = and(A,B).
+goal_node(or,A,B,Out) :- true | Out = or(A,B).
+goal_node(imply,A,B,Out) :- true | Out = imply(A,B).
+goal_node(equal,A,B,Out) :- true | Out = equal(A,B).
+
+term(binder(N,B), Scope, Bound, Out) :- true |
+    term(B,Scope,[N|Bound],Body), goal_wrap(lam,Body,Out).
+term(binary(cons,A,B), Scope, Bound, Out) :- true |
+    term_args([A,B],Scope,Bound,Parsed), rigid_term('::',Parsed,Out).
+term(application(id(K,N),Args), Scope, Bound, Out) :- true |
+    term_head(K,N,Args,Scope,Bound,Out).
+otherwise.
+term(application(Head,Args), Scope, Bound, Out) :- true |
+    term(Head,Scope,Bound,F), term_args(Args,Scope,Bound,A), applied_term(F,A,Out).
+term(id(K,N), Scope, Bound, Out) :- true |
+    term_head(K,N,[],Scope,Bound,Out).
+otherwise.
+term(_, _, _, Out) :- true | Out = error(unsupported_term).
+
+term_head(K,N,Args,Scope,Bound,Out) :- true |
+    find_bound(N,Bound,0,Found), find_scope(N,Scope,Scoped),
+    elaborated_head(Found,Scoped,K,N,Args,Scope,Bound,Out).
+
+elaborated_head(some(I), _, _, _, Args, Scope, Bound, Out) :- true |
+    term_args(Args,Scope,Bound,Parsed), bound_term(I,Parsed,Out).
+elaborated_head(none, eigen, _, N, Args, Scope, Bound, Out) :- true |
+    term_args(Args,Scope,Bound,Parsed), eigen_term(N,Parsed,Out).
+elaborated_head(none, meta, _, N, Args, Scope, Bound, Out) :- true |
+    spine(Args,Bound,Parsed), meta_application(Parsed,N,[],Args,Scope,Bound,Out).
+elaborated_head(none, none, constant, N, Args, Scope, Bound, Out) :- true |
+    term_args(Args,Scope,Bound,Parsed), rigid_term(N,Parsed,Out).
+elaborated_head(none, none, variable, '_', _, _, _, Out) :- true |
+    Out = error(unsupported_anonymous_variable).
+otherwise.
+elaborated_head(none, none, variable, N, Args, Scope, Bound, Out) :- true |
+    spine(Args,Bound,Parsed), free_spine(Parsed,N,Args,Scope,Bound,Out).
+
+free_spine(ok(Indices), N, _, _, _, Out) :- true |
+    argument_count(Indices,0,Arity), meta_term(N,[free(N,Arity)],ok(Indices),Out).
+free_spine(error(E), N, Args, Scope, Bound, Out) :- true |
+    meta_application(error(E),N,[free(N,0)],Args,Scope,Bound,Out).
+
+meta_application(ok(Indices), N, Names, _, _, _, Out) :- true |
+    meta_term(N,Names,ok(Indices),Out).
+meta_application(error(_), N, Names, Args, Scope, Bound, Out) :- true |
+    term_args(Args,Scope,Bound,Actual), applied_term(ok(var(N,[]),Names),Actual,Out).
+
+applied_term(error(E), _, Out) :- true | Out = error(E).
+applied_term(ok(_,_), error(E), Out) :- true | Out = error(E).
+applied_term(ok(F,V), ok(Args,W), Out) :- true |
+    append(V,W,Names), Out = ok(apply(F,Args),Names).
+
+spine([], _, Out) :- true | Out = ok([]).
+spine([id(_,N)|Rest], Bound, Out) :- true |
+    find_bound(N,Bound,0,Found), spine_index(Found,Rest,Bound,Out).
+otherwise.
+spine(_, _, Out) :- true | Out = error(nonpattern_application).
+
+spine_index(none, _, _, Out) :- true | Out = error(nonpattern_application).
+spine_index(some(I), Rest, Bound, Out) :- true |
+    spine(Rest,Bound,Tail), prepend(I,Tail,Out).
+
+meta_term(_, _, error(E), Out) :- true | Out = error(E).
+meta_term(N, Names, ok(Indices), Out) :- true | Out = ok(var(N,Indices),Names).
+rigid_term(_, error(E), Out) :- true | Out = error(E).
+rigid_term(N, ok(Args,V), Out) :- true | Out = ok(rigid(N,Args),V).
+bound_term(_, error(E), Out) :- true | Out = error(E).
+bound_term(I, ok(Args,V), Out) :- true | Out = ok(bound(I,Args),V).
+eigen_term(_, error(E), Out) :- true | Out = error(E).
+eigen_term(N, ok(Args,V), Out) :- true | Out = ok(eigen(N,Args),V).
+
+term_args([], _, _, Out) :- true | Out = ok([],[]).
+term_args([X|Xs], Scope, Bound, Out) :- true |
+    term(X,Scope,Bound,A), term_args(Xs,Scope,Bound,B), arg_pair(A,B,Out).
+
+arg_pair(error(E), _, Out) :- true | Out = error(E).
+arg_pair(ok(_,_), error(E), Out) :- true | Out = error(E).
+arg_pair(ok(X,V), ok(Xs,W), Out) :- true |
+    append(V,W,N), Out = ok([X|Xs],N).
+
+find_bound(_, [], _, Out) :- true | Out = none.
+find_bound(N, [N|_], I, Out) :- true | Out = some(I).
+otherwise.
+find_bound(N, [_|Rest], I, Out) :- true | Next := I + 1, find_bound(N,Rest,Next,Out).
+
+find_scope(_, [], Out) :- true | Out = none.
+find_scope(N, [scope(N,K)|_], Out) :- true | Out = K.
+otherwise.
+find_scope(N, [_|Rest], Out) :- true | find_scope(N,Rest,Out).
+
+distinct([], _, Out) :- true | Out = [].
+distinct([free(N,A)|Ns], Seen, Out) :- true |
+    find_bound(N,Seen,0,Found), distinct_next(Found,free(N,A),Ns,Seen,Out).
+distinct_next(some(_), _, Ns, Seen, Out) :- true | distinct(Ns,Seen,Out).
+distinct_next(none, free(N,A), Ns, Seen, Out) :- true |
+    Out = [free(N,A)|Rest], distinct(Ns,[N|Seen],Rest).
+
+argument_count([], N, Out) :- true | Out = N.
+argument_count([_|Rest], N, Out) :- true | Next := N + 1, argument_count(Rest,Next,Out).
+
+append([], Tail, Out) :- true | Out = Tail.
+append([X|Xs], Tail, Out) :- true | Out = [X|Rest], append(Xs,Tail,Rest).
+prepend(_, error(E), Out) :- true | Out = error(E).
+prepend(X, ok(Xs), Out) :- true | Out = ok([X|Xs]).

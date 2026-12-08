@@ -3,7 +3,10 @@
 :- module mm0_names.
 
 public_names(Bytes, Out) :- true |
-    mm0_binary:read(Bytes, Header), mm0_binary:statements(Bytes, Frames),
+    mm0_binary:read(Bytes, Header), mm0_binary:from_container(Header, Bytes, Frames),
+    names_from(Header, Frames, Bytes, Out).
+
+names_from(Header, Frames, Bytes, Out) :- true |
     mm0_binary:length(Bytes, 0, Size),
     ready(Header, Frames, Bytes, Size, Out).
 
@@ -15,7 +18,7 @@ ready(ok(container(header(S,T,H,_,_,_,At),_)), ok(Frames), Bytes, Size, Out) :- 
     mm0_binary:skip(At, Bytes, Input),
     IndexBytes := Size - At, Count := S + T + H,
     index(Input, IndexBytes, At, Count, Pointer),
-    extract(Pointer, Bytes, Size, S, T, Frames, Count, Out).
+    extract(Pointer, Input, At, Size, S, T, Frames, Count, Out).
 
 index([A,B,C,D,0,0,0,0|Rest], Available, At, Count, Out) :- true |
     mm0_binary:word32(A,B,C,D,N),
@@ -46,13 +49,15 @@ name_entry(P, N, Rest, End, Count, Out) :- integer(P), P >= End, P mod 8 =:= 0 |
 otherwise.
 name_entry(_, _, _, _, _, Out) :- true | Out = error(invalid_name_index).
 
-extract(error(E), _, _, _, _, _, _, Out) :- true | Out = error(E).
-extract(ok(P), Bytes, Size, S, T, Frames, Count, Out) :- P =< Size, Count =< (Size - P) / 16 |
-    End := P + Count * 16,
-    mm0_binary:skip(P, Bytes, Input), positions(Count, Input, 0, [], Table),
-    H := S + T, bind_names(Table, Frames, counters(0,S,H), Bytes, End, Size, Out).
+extract(error(E), _, _, _, _, _, _, _, Out) :- true | Out = error(E).
+extract(ok(P), Bytes, Base, Size, S, T, Frames, Count, Out) :-
+    P >= Base, P =< Size, Count =< (Size - P) / 16 |
+    Width := Count * 16, End := P + Width, Offset := P - Base,
+    mm0_binary:skip(Offset, Bytes, Input), positions(Count, Input, 0, [], Table),
+    mm0_binary:skip(Width, Input, StringBytes),
+    H := S + T, bind_names(Table, Frames, counters(0,S,H), StringBytes, End, Size, Out).
 otherwise.
-extract(_, _, _, _, _, _, _, Out) :- true | Out = error(invalid_name_table).
+extract(_, _, _, _, _, _, _, _, Out) :- true | Out = error(invalid_name_table).
 
 positions(0, _, _, Map, Out) :- true | Out = Map.
 positions(N, [A,B,C,D,E,F,G,H,I,J,K,L,M,P,Q,R|Rest], Index, Map, Out) :- N > 0 |
@@ -87,7 +92,7 @@ record_index(14, counters(S,T,H), I, Next, Public) :- true |
 lookup_name(no, _, _, _, _, _, _, Out) :- true | Out = skip.
 lookup_name(yes, entry(Pos,P), Pos, Tag, Bytes, End, Size, Out) :-
     integer(P), P >= End, P < Size |
-    mm0_binary:skip(P, Bytes, Input), name(Input, [], Read), named(Read, Tag, Pos, Out).
+    Offset := P - End, mm0_binary:skip(Offset, Bytes, Input), name(Input, [], Read), named(Read, Tag, Pos, Out).
 otherwise.
 lookup_name(yes, _, Pos, _, _, _, _, Out) :- true | Out = error(at(Pos,invalid_public_name_record)).
 

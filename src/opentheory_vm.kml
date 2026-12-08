@@ -1,31 +1,28 @@
-datatype ot_token = OtName(string) | OtNumber(exact_int) | OtCommand(string);;
+datatype ot_token = OtName(string) | OtNumber(string) | OtCommand(string);;
 datatype ot_tokens = OtEnd | OtToken(ot_token,ot_tokens);;
 datatype ot_list('a) = OtNil | OtCons('a,ot_list('a));;
 datatype ot_object('a) =
     NameObject(string)
-  | NumberObject(exact_int)
+  | NumberObject(string)
   | TypeOperator(string)
   | TypeObject(hol_type)
   | VariableObject(string,hol_type)
   | ConstantObject(string)
-  | EqualityFunction(hol_type)
-  | EqualityApplied(hol_type,hol_term)
   | TermObject(hol_term)
   | ListObject(ot_list(ot_object('a)))
   | ProofObject('a);;
-datatype ot_dictionary('a) =
-    EmptyDictionary
-  | DictionaryEntry(exact_int,ot_object('a),ot_dictionary('a));;
-datatype ot_lookup('a) = DictionaryMatch(ot_object('a),ot_dictionary('a));;
+datatype ot_axioms = OtStrict | OtClassical;;
+datatype ot_request = OtRequest(ot_axioms,ot_tokens);;
 datatype ot_result = OtVerified | OtInvalid(exact_int);;
 
 signature OPENTHEORY = sig
     type t;
-    val verify : ot_tokens -> ot_result;
+    val verify : ot_request -> ot_result;
 end;;
 
 structure OpenTheory :> OPENTHEORY = struct
     type t = unit;;
+    local imports = ref OtNil;;
 
     local proof = fun answer -> fun stack ->
         match answer with
@@ -42,32 +39,58 @@ structure OpenTheory :> OPENTHEORY = struct
         | OtCons(ProofObject(b),OtCons(ProofObject(a),rest)) -> proof (rule a b) rest
         | _ -> Rejected;;
 
+    local type_arguments =
+        let rec decode objects = match objects with
+            | OtNil -> Accepted(NoTypeArguments)
+            | OtCons(TypeObject(t),rest) -> (match decode rest with
+                | Accepted(args) -> Accepted(TypeArgument(t,args))
+                | Rejected -> Rejected)
+            | _ -> Rejected
+        in decode;;
+
+    local checked_type = fun t ->
+        match Hol.type_of (Free("",t)) with
+        | Accepted(_) -> Accepted(t)
+        | Rejected -> Rejected;;
+
     local types = fun name -> fun args ->
         match name with
         | "bool" -> (match args with OtNil -> Accepted(Bool) | _ -> Rejected)
-        | "fun" -> (match args with
+        | "ind" -> (match args with OtNil -> Accepted(Individual) | _ -> Rejected)
+        | "->" -> (match args with
             | OtCons(TypeObject(a),OtCons(TypeObject(b),OtNil)) -> Accepted(Arrow(a,b))
             | _ -> Rejected)
-        | _ -> Rejected;;
+        | _ -> (match args with
+            | OtNil -> checked_type (DefinedType(name))
+            | _ -> (match type_arguments args with
+                | Accepted(ts) -> checked_type (TypeApplication(name,ts))
+                | Rejected -> Rejected));;
 
-    local has_type = fun t -> fun x ->
-        match Hol.type_of (Equal(Free("type",t),x)) with
-        | Accepted(_) -> true
-        | Rejected -> false;;
-
-    local apply = fun f -> fun x ->
-        match f with
-        | TermObject(term) ->
-            (let result = Apply(term,x) in match Hol.type_of result with
-                | Accepted(_) -> Accepted(TermObject(result))
+    local type_parameters =
+        let rec decode objects = match objects with
+            | OtNil -> Accepted(NoParameters)
+            | OtCons(NameObject(n),rest) -> (match decode rest with
+                | Accepted(params) -> Accepted(Parameter(n,params))
                 | Rejected -> Rejected)
-        | EqualityFunction(t) -> (match has_type t x with
-            | true -> Accepted(EqualityApplied(t,x))
-            | false -> Rejected)
-        | EqualityApplied(t,left) -> (match has_type t x with
-            | true -> Accepted(TermObject(Equal(left,x)))
-            | false -> Rejected)
-        | _ -> Rejected;;
+            | _ -> Rejected
+        in decode;;
+
+    local define_type = fun name -> fun abs -> fun rep -> fun params -> fun th -> fun tail ->
+        match name with
+        | "bool" -> Rejected
+        | "->" -> Rejected
+        | "ind" -> Rejected
+        | _ -> (match abs == "=" with
+            | true -> Rejected
+            | false -> (match rep == "=" with
+                | true -> Rejected
+                | false -> (match type_parameters params with
+                    | Rejected -> Rejected
+                    | Accepted(ps) -> (match Hol.define_type_article name ps abs rep th with
+                        | Rejected -> Rejected
+                        | Accepted(TypeLaws(abs_rep,rep_abs)) ->
+                            Accepted(OtCons(ProofObject(rep_abs),OtCons(ProofObject(abs_rep),
+                                OtCons(ConstantObject(rep),OtCons(ConstantObject(abs),OtCons(TypeOperator(name),tail))))))))));;
 
     local type_step = fun command -> fun stack ->
         match command with
@@ -82,6 +105,10 @@ structure OpenTheory :> OPENTHEORY = struct
                 | Accepted(t) -> Accepted(OtCons(TypeObject(t),tail))
                 | Rejected -> Rejected)
             | _ -> Rejected)
+        | "defineTypeOp" -> (match stack with
+            | OtCons(ProofObject(th),OtCons(ListObject(params),OtCons(NameObject(rep),
+                OtCons(NameObject(abs),OtCons(NameObject(n),tail))))) -> define_type n abs rep params th tail
+            | _ -> Rejected)
         | _ -> Rejected;;
 
     local term_step = fun command -> fun stack ->
@@ -93,21 +120,90 @@ structure OpenTheory :> OPENTHEORY = struct
             | OtCons(VariableObject(n,t),tail) -> Accepted(OtCons(TermObject(Free(n,t)),tail))
             | _ -> Rejected)
         | "const" -> (match stack with
-            | OtCons(NameObject(n),tail) -> Accepted(OtCons(ConstantObject(n),tail))
+            | OtCons(NameObject("="),tail) -> Accepted(OtCons(ConstantObject("="),tail))
+            | OtCons(NameObject(n),tail) -> (match Hol.has_constant n with
+                | true -> Accepted(OtCons(ConstantObject(n),tail))
+                | false -> Rejected)
             | _ -> Rejected)
         | "constTerm" -> (match stack with
             | OtCons(TypeObject(Arrow(a,Arrow(b,Bool))),OtCons(ConstantObject("="),tail)) ->
                 (* Use the kernel's own type equality via the type of an equality. *)
                 (match Hol.type_of (Equal(Free("a",a),Free("b",b))) with
-                    | Accepted(_) -> Accepted(OtCons(EqualityFunction(a),tail))
+                    | Accepted(_) -> Accepted(OtCons(TermObject(EqualityOperator(a)),tail))
+                    | Rejected -> Rejected)
+            | OtCons(TypeObject(t),OtCons(ConstantObject(n),tail)) ->
+                (let term = Constant(n,t) in match Hol.type_of term with
+                    | Accepted(_) -> Accepted(OtCons(TermObject(term),tail))
                     | Rejected -> Rejected)
             | _ -> Rejected)
+        | "defineConst" -> (match stack with
+            | OtCons(TermObject(_),OtCons(NameObject("="),_)) -> Rejected
+            | OtCons(TermObject(body),OtCons(NameObject(n),tail)) ->
+                (match Hol.define n body with
+                    | Accepted(th) -> Accepted(OtCons(ProofObject(th),OtCons(ConstantObject(n),tail)))
+                    | Rejected -> Rejected)
+            | _ -> Rejected)
+        | "absTerm" -> (match stack with
+            | OtCons(TermObject(body),OtCons(VariableObject(n,t),tail)) ->
+                (match Hol.abstract (Free(n,t)) body with
+                | Accepted(term) -> Accepted(OtCons(TermObject(term),tail))
+                | Rejected -> Rejected)
+            | _ -> Rejected)
         | "appTerm" -> (match stack with
-            | OtCons(TermObject(x),OtCons(f,tail)) -> (match apply f x with
-                | Accepted(result) -> Accepted(OtCons(result,tail))
+            | OtCons(TermObject(x),OtCons(TermObject(f),tail)) -> (match Hol.apply f x with
+                | Accepted(result) -> Accepted(OtCons(TermObject(result),tail))
                 | Rejected -> Rejected)
             | _ -> Rejected)
         | _ -> Rejected;;
+
+    local type_substitutions =
+        let rec decode entries = match entries with
+            | OtNil -> Accepted(NoTypes)
+            | OtCons(ListObject(OtCons(NameObject(n),OtCons(TypeObject(t),OtNil))),rest) ->
+                (match decode rest with
+                | Accepted(tail) -> Accepted(ReplaceType(n,t,tail))
+                | Rejected -> Rejected)
+            | _ -> Rejected
+        in decode;;
+
+    local term_substitutions =
+        let rec decode entries = match entries with
+            | OtNil -> Accepted(NoTerms)
+            | OtCons(ListObject(OtCons(VariableObject(n,t),OtCons(TermObject(term),OtNil))),rest) ->
+                (match decode rest with
+                | Accepted(tail) -> Accepted(ReplaceTerm(Free(n,t),term,tail))
+                | Rejected -> Rejected)
+            | _ -> Rejected
+        in decode;;
+
+    local substitute = fun substitution -> fun theorem ->
+        match substitution with
+        | ListObject(OtCons(ListObject(types),OtCons(ListObject(terms),OtNil))) ->
+            (match type_substitutions types with
+            | Rejected -> Rejected
+            | Accepted(type_map) -> (match term_substitutions terms with
+                | Rejected -> Rejected
+                | Accepted(term_map) -> (match Hol.inst_type type_map theorem with
+                    | Rejected -> Rejected
+                    | Accepted(typed) -> Hol.inst term_map typed)))
+        | _ -> Rejected;;
+
+    local definition_names =
+        let rec decode entries = match entries with
+            | OtNil -> Accepted(NoDefinitions)
+            | OtCons(ListObject(OtCons(NameObject("="),_)),_) -> Rejected
+            | OtCons(ListObject(OtCons(NameObject(n),OtCons(VariableObject(v,t),OtNil))),rest) ->
+                (match decode rest with
+                | Accepted(tail) -> Accepted(DefineVariable(n,Free(v,t),tail))
+                | Rejected -> Rejected)
+            | _ -> Rejected
+        in decode;;
+
+    local defined_objects =
+        let rec objects definitions = match definitions with
+            | NoDefinitions -> OtNil
+            | DefineVariable(n,_,rest) -> OtCons(ConstantObject(n),objects rest)
+        in objects;;
 
     local inference = fun command -> fun stack ->
         match command with
@@ -125,6 +221,17 @@ structure OpenTheory :> OPENTHEORY = struct
         | "appThm" -> binary Hol.mk_comb stack
         | "eqMp" -> binary Hol.eq_mp stack
         | "deductAntisym" -> binary (fun a -> fun b -> Accepted(Hol.deduct_antisym a b)) stack
+        | "proveHyp" -> binary (fun a -> fun b -> Hol.eq_mp (Hol.deduct_antisym a b) a) stack
+        | "defineConstList" -> (match stack with
+            | OtCons(ProofObject(th),OtCons(ListObject(entries),rest)) ->
+                (match definition_names entries with
+                | Accepted(definitions) ->
+                    proof (Hol.define_list definitions th) (OtCons(ListObject(defined_objects definitions),rest))
+                | Rejected -> Rejected)
+            | _ -> Rejected)
+        | "subst" -> (match stack with
+            | OtCons(ProofObject(th),OtCons(substitutions,rest)) -> proof (substitute substitutions th) rest
+            | _ -> Rejected)
         | "absThm" -> (match stack with
             | OtCons(ProofObject(th),OtCons(VariableObject(n,t),rest)) -> proof (Hol.abs (Free(n,t)) th) rest
             | _ -> Rejected)
@@ -142,24 +249,6 @@ structure OpenTheory :> OPENTHEORY = struct
         | "pop" -> (match stack with OtCons(_,rest) -> Accepted(rest) | _ -> Rejected)
         | _ -> Rejected;;
 
-    local take_entry =
-        let rec take key = fun dictionary ->
-            match dictionary with
-            | EmptyDictionary -> Rejected
-            | DictionaryEntry(id,obj,rest) ->
-                (match key - id with
-                | 0 -> Accepted(DictionaryMatch(obj,rest))
-                | _ -> (match take key rest with
-                    | Rejected -> Rejected
-                    | Accepted(DictionaryMatch(found,remaining)) ->
-                        Accepted(DictionaryMatch(found,DictionaryEntry(id,obj,remaining)))))
-        in take;;
-
-    local save_entry = fun key -> fun obj -> fun dictionary ->
-        match take_entry key dictionary with
-        | Rejected -> DictionaryEntry(key,obj,dictionary)
-        | Accepted(DictionaryMatch(_,rest)) -> DictionaryEntry(key,obj,rest);;
-
     local hypotheses =
         let rec convert objects = match objects with
             | OtNil -> Accepted(NoHypotheses)
@@ -169,41 +258,65 @@ structure OpenTheory :> OPENTHEORY = struct
             | _ -> Rejected
         in convert;;
 
-    local exported = fun stack ->
+    local find_import =
+        let rec find h = fun c -> fun proofs ->
+            match proofs with
+            | OtNil -> Rejected
+            | OtCons(th,rest) -> (match Hol.matches h c th with
+                | true -> Accepted(th)
+                | false -> find h c rest)
+        in find;;
+
+    local import_proof = fun classical -> fun stack ->
         match stack with
-        | OtCons(TermObject(c),OtCons(ListObject(hs),OtCons(ProofObject(th),tail))) ->
+        | OtCons(TermObject(c),OtCons(ListObject(hs),tail)) ->
             (match hypotheses hs with
-                | Accepted(h) -> (match Hol.matches h c th with true -> Accepted(tail) | false -> Rejected)
-                | Rejected -> Rejected)
+            | Accepted(h) ->
+                (match find_import h c (!imports) with
+                | Accepted(th) -> proof (Accepted(th)) tail
+                | Rejected -> (match classical with
+                    | OtClassical -> (match h with
+                        | NoHypotheses -> proof (Hol.classical_axiom c) tail
+                        | _ -> Rejected)
+                    | OtStrict -> Rejected))
+            | Rejected -> Rejected)
         | _ -> Rejected;;
 
-    local execute =
-        let rec run tokens = fun stack -> fun dictionary -> fun line -> fun seen ->
+    local execute = fun classical ->
+        let rec run tokens = fun stack -> fun dictionary -> fun line -> fun exports ->
             let after = fun result -> fun tail -> match result with
-                | Accepted(next) -> run tail next dictionary (line + 1) seen
+                | Accepted(next) -> run tail next dictionary (line + 1) exports
                 | Rejected -> OtInvalid(line)
             in match tokens with
-            | OtEnd -> (match stack with OtNil -> (match seen with true -> OtVerified | false -> OtInvalid(line)) | _ -> OtInvalid(line))
-            | OtToken(OtName(n),tail) -> run tail (OtCons(NameObject(n),stack)) dictionary (line + 1) seen
-            | OtToken(OtNumber(n),tail) -> run tail (OtCons(NumberObject(n),stack)) dictionary (line + 1) seen
+            | OtEnd -> (match stack with
+                | OtNil -> imports := exports; OtVerified
+                | _ -> OtInvalid(line))
+            | OtToken(OtName(n),tail) -> run tail (OtCons(NameObject(n),stack)) dictionary (line + 1) exports
+            | OtToken(OtNumber(n),tail) -> run tail (OtCons(NumberObject(n),stack)) dictionary (line + 1) exports
             | OtToken(OtCommand("def"),tail) -> (match stack with
                 | OtCons(NumberObject(key),OtCons(obj,rest)) ->
-                    run tail (OtCons(obj,rest)) (save_entry key obj dictionary) (line + 1) seen
+                    run tail (OtCons(obj,rest)) (Table.put(dictionary,key,obj)) (line + 1) exports
                 | _ -> OtInvalid(line))
             | OtToken(OtCommand("ref"),tail) -> (match stack with
-                | OtCons(NumberObject(key),rest) -> (match take_entry key dictionary with
-                    | Accepted(DictionaryMatch(obj,_)) -> after (Accepted(OtCons(obj,rest))) tail
-                    | Rejected -> OtInvalid(line))
+                | OtCons(NumberObject(key),rest) -> (match Table.get(dictionary,key) with
+                    | Table.Found(obj) -> after (Accepted(OtCons(obj,rest))) tail
+                    | Table.Missing -> OtInvalid(line))
                 | _ -> OtInvalid(line))
             | OtToken(OtCommand("remove"),tail) -> (match stack with
-                | OtCons(NumberObject(key),rest) -> (match take_entry key dictionary with
-                    | Accepted(DictionaryMatch(obj,remaining)) ->
-                        run tail (OtCons(obj,rest)) remaining (line + 1) seen
+                | OtCons(NumberObject(key),rest) -> (match Table.get(dictionary,key) with
+                    | Table.Found(obj) ->
+                        run tail (OtCons(obj,rest)) (Table.remove(dictionary,key)) (line + 1) exports
+                    | Table.Missing -> OtInvalid(line))
+                | _ -> OtInvalid(line))
+            | OtToken(OtCommand("axiom"),tail) -> after (import_proof classical stack) tail
+            | OtToken(OtCommand("thm"),tail) -> (match stack with
+                | OtCons(TermObject(c),OtCons(ListObject(hs),OtCons(ProofObject(th),rest))) ->
+                    (match hypotheses hs with
+                    | Accepted(h) -> (match Hol.matches h c th with
+                        | true -> run tail rest dictionary (line + 1) (OtCons(th,exports))
+                        | false -> OtInvalid(line))
                     | Rejected -> OtInvalid(line))
                 | _ -> OtInvalid(line))
-            | OtToken(OtCommand("thm"),tail) -> (match exported stack with
-                | Accepted(next) -> run tail next dictionary (line + 1) true
-                | Rejected -> OtInvalid(line))
             | OtToken(OtCommand(cmd),tail) ->
                 (match stack_step cmd stack with
                 | Accepted(next) -> after (Accepted(next)) tail
@@ -214,8 +327,9 @@ structure OpenTheory :> OPENTHEORY = struct
                         | Rejected -> after (inference cmd stack) tail)))
         in run;;
 
-    let verify = fun tokens ->
-        match tokens with
-        | OtToken(OtNumber(6),OtToken(OtCommand("version"),rest)) -> execute rest OtNil EmptyDictionary 3 false
+    let verify = fun request ->
+        match request with
+        | OtRequest(classical,OtToken(OtNumber("6"),OtToken(OtCommand("version"),rest))) ->
+            let dictionary = Table.empty() in execute classical rest OtNil dictionary 3 (!imports)
         | _ -> OtInvalid(1);;
 end;;
