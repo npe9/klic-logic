@@ -1,0 +1,234 @@
+% CHR with explicit store variables and rule-local matching variables.
+% Input constraints are term.kl1 terms. v/1 in a rule is substituted
+% from its heads, while v/1 in a store is resolved through the branch's
+% persistent substitution. Matching a rule head never binds the store.
+% Guards are true, false, ground(T), eq(A,B), neq(A,B), or and(A,B).
+:- module chr_logic.
+
+new(Constraints, Rules, State) :- true |
+    terms(Constraints, collect, [], _, StoreOK),
+    rules(Rules, RulesOK),
+    create_state(StoreOK, RulesOK, Constraints, Rules, State).
+
+create_state(true, true, Constraints, Rules, State) :- true |
+    chr:append_new(Constraints, 0, Store, [], Next),
+    State = state(Rules,Store,[],Next,[]).
+create_state(false, _, _, _, State) :- true | State = error(invalid_store).
+create_state(true, false, _, _, State) :- true | State = error(invalid_rules).
+
+rules([], OK) :- true | OK = true.
+rules([rule(K,R,G,B)|Rest], OK) :- true |
+    chr:nonempty_heads(K, R, HasHead),
+    terms(K, collect, [], Mid, Kept),
+    terms(R, collect, Mid, Vars, Removed),
+    guard_spec(G, Vars, GuardOK), body_spec(B, Vars, BodyOK),
+    checked_rule(HasHead, Kept, Removed, GuardOK, BodyOK, Rest, OK).
+otherwise.
+rules(_, OK) :- true | OK = false.
+
+checked_rule(true, true, true, true, true, Rest, OK) :- true | rules(Rest, OK).
+otherwise.
+checked_rule(_, _, _, _, _, _, OK) :- true | OK = false.
+
+terms([], _, Vars, Out, OK) :- true | Out = Vars, OK = true.
+terms([T|Ts], Mode, Vars, Out, OK) :- true |
+    valid_term(T, Mode, Vars, Next, Head),
+    terms(Ts, Mode, Next, Out, Tail),
+    datalog:head_ok(Head, Tail, OK).
+otherwise.
+terms(_, _, Vars, Out, OK) :- true | Out = Vars, OK = false.
+
+valid_term(v(K), Mode, Vars, Out, OK) :- integer(K), K >= 0, K < 268435455 |
+    check_var(Mode, K, Vars, Out, OK).
+valid_term(a(A), _, Vars, Out, OK) :- atom(A) | Out = Vars, OK = true.
+valid_term(i(I), _, Vars, Out, OK) :- integer(I) | Out = Vars, OK = true.
+valid_term(s(P,Args), Mode, Vars, Out, OK) :- atom(P) |
+    terms(Args, Mode, Vars, Out, OK).
+otherwise.
+valid_term(_, _, Vars, Out, OK) :- true | Out = Vars, OK = false.
+
+check_var(collect, K, Vars, Out, OK) :- true |
+    subst:bind(K, true, Vars, Out), OK = true.
+check_var(require, K, Vars, Out, OK) :- true |
+    Out = Vars, subst:lookup(K, Vars, Found), found_var(Found, OK).
+
+found_var(some(_), OK) :- true | OK = true.
+found_var(none, OK) :- true | OK = false.
+
+guard_spec(true, _, OK) :- true | OK = true.
+guard_spec(false, _, OK) :- true | OK = true.
+guard_spec(ground(T), Vars, OK) :- true | valid_term(T, require, Vars, _, OK).
+guard_spec(eq(A,B), Vars, OK) :- true | terms([A,B], require, Vars, _, OK).
+guard_spec(neq(A,B), Vars, OK) :- true | terms([A,B], require, Vars, _, OK).
+guard_spec(lt(A,B), Vars, OK) :- true | terms([A,B], require, Vars, _, OK).
+guard_spec(and(A,B), Vars, OK) :- true |
+    guard_spec(A, Vars, Left), guard_spec(B, Vars, Right), datalog:head_ok(Left, Right, OK).
+otherwise.
+guard_spec(_, _, OK) :- true | OK = false.
+
+body_spec(add(Cs), Vars, OK) :- true | terms(Cs, require, Vars, _, OK).
+body_spec(fail, _, OK) :- true | OK = true.
+otherwise.
+body_spec(_, _, OK) :- true | OK = false.
+
+bind(A, B, state(Rules,Store,History,Next,S), Result) :- true |
+    subst:unify_checked(A, B, S, Bound),
+    bind_result(Bound, Rules, Store, History, Next, Result).
+
+bind_result(fail, _, _, _, _, Result) :- true | Result = contradiction.
+otherwise.
+bind_result(S, Rules, Store, History, Next, Result) :- true |
+    Result = ok(state(Rules,Store,History,Next,S)).
+
+post(Constraints, state(Rules,Store,History,Next,S), State) :- true |
+    chr:retain(Store, [], Updated, Tail),
+    chr:append_new(Constraints, Next, Tail, [], More),
+    State = state(Rules,Updated,History,More,S).
+
+run(error(E), _, Result, Trace) :- true | Result = error(E), Trace = [].
+run(state(A,B,C,D,E), Budget, Result, Trace) :- integer(Budget), Budget >= 0 |
+    step(state(A,B,C,D,E), Budget, Result, Trace).
+otherwise.
+run(_, _, Result, Trace) :- true | Result = error(invalid_step_limit), Trace = [].
+
+step(state(Rules,Store,History,Next,S), Budget, Result, Trace) :- true |
+    scan_rules(Rules, 0, Store, History, S, Action),
+    act(Action, state(Rules,Store,History,Next,S), Budget, Result, Trace).
+
+scan_rules([], _, _, _, _, Action) :- true | Action = none.
+scan_rules([rule(K,R,G,B)|Rest], ID, Store, History, S, Action) :- true |
+    Spec = spec(ID,G,B,History,S),
+    match(K, Store, Store, [], [], keep(R,Spec), Candidate),
+    next_rule(Candidate, Rest, ID, Store, History, S, Action).
+
+next_rule(none, Rules, ID, Store, History, S, Action) :- true |
+    Next := ID + 1, scan_rules(Rules, Next, Store, History, S, Action).
+next_rule(fire(Event,Body), _, _, _, _, _, Action) :- true | Action = fire(Event,Body).
+
+match([], _, Store, Used, Bindings, keep(R,Spec), Out) :- true |
+    match(R, Store, Store, Used, Bindings, remove(Used,Spec), Out).
+match([], _, _, Used, Bindings, remove(Kept,spec(ID,G,B,History,S)), Out) :- true |
+    chr:reverse_ids(Kept, [], K), chr:removed_ids(Used, Kept, [], R),
+    Event = fired(ID,K,R), chr:eligible(R, ID, K, History, Eligible),
+    guard(G, Bindings, S, Value),
+    prepare(Eligible, Value, Event, B, Bindings, Out).
+match([_|_], [], _, _, _, _, Out) :- true | Out = none.
+match([P|Ps], [item(ID,T)|Rest], Store, Used, Bindings, Phase, Out) :- true |
+    chr:member_id(ID, Used, Present),
+    try_item(Present, P, Ps, ID, T, Rest, Store, Used, Bindings, Phase, Out).
+
+try_item(true, P, Ps, _, _, Rest, Store, Used, Bindings, Phase, Out) :- true |
+    match([P|Ps], Rest, Store, Used, Bindings, Phase, Out).
+try_item(false, P, Ps, ID, T, Rest, Store, Used, Bindings, Phase, Out) :- true |
+    phase_subst(Phase, S), subst:resolve(T, S, Value),
+    pattern(P, Value, Bindings, Extended),
+    extend(Extended, Ps, Store, Used, ID, Phase, Candidate),
+    retry(Candidate, P, Ps, Rest, Store, Used, Bindings, Phase, Out).
+
+phase_subst(keep(_,spec(_,_,_,_,S)), Out) :- true | Out = S.
+phase_subst(remove(_,spec(_,_,_,_,S)), Out) :- true | Out = S.
+
+extend(fail, _, _, _, _, _, Out) :- true | Out = none.
+extend(ok(B), Ps, Store, Used, ID, Phase, Out) :- true |
+    match(Ps, Store, Store, [ID|Used], B, Phase, Out).
+
+retry(none, P, Ps, Rest, Store, Used, B, Phase, Out) :- true |
+    match([P|Ps], Rest, Store, Used, B, Phase, Out).
+retry(fire(E,B), _, _, _, _, _, _, _, Out) :- true | Out = fire(E,B).
+
+pattern(v(K), Value, B, Out) :- true |
+    subst:lookup(K, B, Slot), match_slot(Slot, K, Value, B, Out).
+pattern(s(P,Ps), s(P,Vs), B, Out) :- true | pattern_list(Ps, Vs, B, Out).
+otherwise.
+pattern(P, Value, B, Out) :- compare(P, Value, C), C =:= 0 | Out = ok(B).
+otherwise.
+pattern(_, _, _, Out) :- true | Out = fail.
+
+match_slot(none, K, Value, B, Out) :- true |
+    subst:bind(K, Value, B, Next), Out = ok(Next).
+match_slot(some(Old), _, Value, B, Out) :- compare(Old,Value,C), C =:= 0 |
+    Out = ok(B).
+otherwise.
+match_slot(_, _, _, _, Out) :- true | Out = fail.
+
+pattern_list([], [], B, Out) :- true | Out = ok(B).
+pattern_list([P|Ps], [V|Vs], B, Out) :- true |
+    pattern(P, V, B, First), pattern_next(First, Ps, Vs, Out).
+otherwise.
+pattern_list(_, _, _, Out) :- true | Out = fail.
+
+pattern_next(fail, _, _, Out) :- true | Out = fail.
+pattern_next(ok(B), Ps, Vs, Out) :- true | pattern_list(Ps, Vs, B, Out).
+
+instantiate(v(K), B, Value) :- true | subst:lookup(K, B, some(Value)).
+instantiate(s(F,Args), B, Value) :- true |
+    instantiate_list(Args, B, Values), Value = s(F,Values).
+otherwise.
+instantiate(T, _, Value) :- true | Value = T.
+
+instantiate_list([], _, Values) :- true | Values = [].
+instantiate_list([T|Ts], B, Values) :- true |
+    instantiate(T, B, V), Values = [V|Rest], instantiate_list(Ts, B, Rest).
+
+guard(true, _, _, Out) :- true | Out = true.
+guard(false, _, _, Out) :- true | Out = false.
+guard(ground(T), B, S, Out) :- true |
+    instantiate(T, B, Raw), subst:resolve(Raw, S, Value),
+    datalog:ground_term(Value, Ground), ground_guard(Ground, Out).
+guard(eq(A,B), Vars, S, Out) :- true | guard_compare(eq, A, B, Vars, S, Out).
+guard(neq(A,B), Vars, S, Out) :- true | guard_compare(neq, A, B, Vars, S, Out).
+guard(lt(A,B), Vars, S, Out) :- true | guard_compare(lt, A, B, Vars, S, Out).
+guard(and(A,B), Vars, S, Out) :- true |
+    guard(A, Vars, S, Left), guard(B, Vars, S, Right), conjunction(Left, Right, Out).
+
+ground_guard(true, Out) :- true | Out = true.
+ground_guard(false, Out) :- true | Out = waiting.
+
+guard_compare(Op, A, B, Vars, S, Out) :- true |
+    instantiate(A, Vars, X), instantiate(B, Vars, Y),
+    subst:resolve(X, S, V), subst:resolve(Y, S, W),
+    datalog:ground_term(V, G), datalog:ground_term(W, H),
+    compare_guard(G, H, Op, V, W, Out).
+
+compare_guard(true, true, Op, V, W, Out) :- true |
+    ground_comparison(Op, V, W, Out).
+otherwise.
+compare_guard(_, _, _, _, _, Out) :- true | Out = waiting.
+
+ground_comparison(lt, i(A), i(B), Out) :- A < B | Out = true.
+otherwise.
+ground_comparison(lt, _, _, Out) :- true | Out = false.
+ground_comparison(eq, V, W, Out) :- true | datalog:same(V, W, Out).
+ground_comparison(neq, V, W, Out) :- true |
+    datalog:same(V, W, Eq), comparison(neq, Eq, Out).
+
+comparison(neq, true, Out) :- true | Out = false.
+comparison(neq, false, Out) :- true | Out = true.
+
+conjunction(false, _, Out) :- true | Out = false.
+conjunction(true, false, Out) :- true | Out = false.
+conjunction(waiting, false, Out) :- true | Out = false.
+conjunction(true, true, Out) :- true | Out = true.
+otherwise.
+conjunction(_, _, Out) :- true | Out = waiting.
+
+prepare(yes(_,_), true, Event, B, Vars, Out) :- true |
+    instantiate_body(B, Vars, Body), Out = fire(Event,Body).
+otherwise.
+prepare(_, _, _, _, _, Out) :- true | Out = none.
+
+instantiate_body(add(Cs), Vars, Body) :- true |
+    instantiate_list(Cs, Vars, Values), Body = add(Values).
+instantiate_body(fail, _, Body) :- true | Body = fail.
+
+act(none, State, _, Result, Trace) :- true | Result = quiescent(State), Trace = [].
+act(fire(_,_), State, 0, Result, Trace) :- true | Result = limit(State), Trace = [].
+act(fire(Event,fail), State, Budget, Result, Trace) :- Budget > 0 |
+    Result = contradiction(State), Trace = [Event].
+act(fire(Event,add(Added)), state(Rules,Store,History,Next,S), Budget, Result, Trace) :-
+    Budget > 0 |
+    Event = fired(_,_,Removed), chr:remember(Removed, Event, History, Seen),
+    chr:retain(Store, Removed, Updated, Tail),
+    chr:append_new(Added, Next, Tail, [], More),
+    Left := Budget - 1, Trace = [Event|Rest],
+    step(state(Rules,Updated,Seen,More,S), Left, Result, Rest).

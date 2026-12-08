@@ -1,0 +1,56 @@
+:- module main.
+
+main :- true |
+    Facts = [f(edge,[a(a),a(b)]),f(edge,[a(b),a(c)]),f(edge,[a(c),a(d)]),
+             f(edge,[a(e),a(f)]),f(edge,[a(g),a(h)]),f(edge,[a(h),a(i)])],
+    Head = head(path,[in(node),in(node)]),
+    Steps = [body(edge,[out(node),out(node)]),body(edge,[in(node),out(node)]),
+             body(path,[in(node),out(node)])],
+    Nonrecursive = bias(nonrecursive,bounds(1,2,3),Head,Steps,[]),
+    Recursive = bias(recursive,bounds(2,2,3),Head,Steps,[]),
+    TwoHop = [f(path,[a(a),a(c)]),f(path,[a(b),a(d)])],
+    Negative = [f(path,[a(a),a(a)]),f(path,[a(d),a(a)]),f(path,[a(a),a(e)]),
+                f(path,[a(e),a(a)])],
+    Reachable = [f(path,[a(a),a(b)]),f(path,[a(b),a(c)]),f(path,[a(c),a(d)]),
+                 f(path,[a(a),a(d)])],
+    ilp:learn(Facts, [], TwoHop, [f(path,[a(a),a(b)])|Negative], Nonrecursive, 1000, Two),
+    ilp:learn(Facts, [], Reachable, Negative, Recursive, 20000, Reach),
+    ilp:learn(Facts, [], TwoHop, TwoHop, Nonrecursive, 1, Conflict),
+    ilp:learn(Facts, [], TwoHop, Negative, Nonrecursive, 1, Limit),
+    ilp:learn(Facts, [], [f(path,[a(d),a(f)])], [], Nonrecursive, 1000, No),
+    ilp:learn(Facts, [], [], Negative, Recursive, 1, Empty),
+    coverage(Two, Facts, TwoHop, [f(path,[a(a),a(b)])|Negative],
+             [f(path,[a(g),a(i)])], [f(path,[a(e),a(f)])], TwoVerified),
+    coverage(Reach, Facts, Reachable, Negative,
+             [f(path,[a(a),a(c)]),f(path,[a(e),a(f)])],
+             [f(path,[a(f),a(e)]),f(path,[a(a),a(f)])], ReachVerified),
+    check(Two, Reach, Conflict, Limit, No, Empty, TwoVerified, ReachVerified).
+
+coverage(complete(best(Hyp)), Facts, Pos, Neg, TestPos, TestNeg, Verified) :- true |
+    ilp_verify:coverage(Facts, [], Hyp, Pos, Neg, Training),
+    ilp_verify:coverage(Facts, [], Hyp, TestPos, TestNeg, HeldOut),
+    verify_coverage(Training, Pos, Neg, HeldOut, TestPos, TestNeg, Verified).
+otherwise.
+coverage(_, _, _, _, _, _, Verified) :- true | Verified = false.
+
+verify_coverage(ok(coverage(Pos,[],[],Neg)), Pos, Neg,
+                ok(coverage(TestPos,[],[],TestNeg)), TestPos, TestNeg, Verified) :- true |
+    Verified = true.
+otherwise.
+verify_coverage(_, _, _, _, _, _, Verified) :- true | Verified = false.
+
+check(complete(best([rule(s(path,[v(0),v(2)]),
+                          [s(edge,[v(0),v(1)]),s(edge,[v(1),v(2)])],[],[],3)])),
+      complete(best([rule(s(path,[v(0),v(1)]),[s(edge,[v(0),v(1)])],[],[],2),
+                     rule(s(path,[v(0),v(2)]),
+                          [s(edge,[v(0),v(1)]),s(path,[v(1),v(2)])],[],[],3)])),
+      error(inconsistent_labels), incomplete, complete(no_solution), complete(best([])), true, true) :-
+    true | report("ok   ilp").
+otherwise.
+check(A,B,C,D,E,F,G,H) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("FAIL ilp", Out,
+              [nl,puttq(A),nl,puttq(B),nl,puttq(C),nl,puttq(D),nl,puttq(E),nl,puttq(F),nl,puttq(G),nl,puttq(H),nl,fflush(_)]).
+
+report(Text) :- true |
+    klicio:klicio([stdout(normal(Out))]), term:text(Text, Out, [nl,fflush(_)]).

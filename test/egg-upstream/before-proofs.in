@@ -1,0 +1,13 @@
+% tests/before-proofs.egg at 363d42005136c20c9782e9b52664703c0c265d19.
+% String "x" is represented as an atom under var/1, with no string operations.
+fixture(
+ [rewrite(s(add,[v(0),v(1)]),s(add,[s(add,[v(0),v(1)]),s(const,[i(0)])])),
+  rewrite(s(add,[v(0),v(1)]),s(add,[v(1),v(0)])),
+  rewrite(s(add,[v(0),s(add,[v(1),v(2)])]),s(add,[s(add,[v(0),v(1)]),v(2)]))],
+ [s(add,[s(var,[a(x)]),s(const,[i(2)])])],
+ 3,
+ [check(false,s(var,[a(x)]),s(const,[i(2)])),
+  check(true,s(add,[s(var,[a(x)]),s(const,[i(2)])]),
+             s(add,[s(const,[i(2)]),s(var,[a(x)])])),
+  check(true,s(add,[s(var,[a(x)]),s(const,[i(2)])]),
+             s(add,[s(add,[s(var,[a(x)]),s(const,[i(2)])]),s(const,[i(0)])]))]).

@@ -1,0 +1,52 @@
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In)),stdout(normal(Out))]),
+    In = [gett(Fixture)], run(Fixture, Report), emit(Report, Out).
+
+run(fixture(Rules,Seeds,Limit,Checks), Report) :- true |
+    egg_tables:new([], Initial), insert_seeds(Seeds, Initial, State),
+    State = tables(_,Graph,_,_),
+    egg_rewrite:run(Rules, Limit, State, Actual),
+    prototype_rules(Rules, ReferenceRules),
+    reference(Limit, ReferenceRules, Graph, Reference),
+    verify(Actual, Reference, Checks, Report).
+
+insert_seeds([], ok(State), Out) :- true | Out = State.
+insert_seeds([T|Ts], ok(State), Out) :- true |
+    egg_tables:add_term(T, State, Next, _), insert_seeds(Ts, ok(Next), Out).
+
+prototype_rules([], Out) :- true | Out = [].
+prototype_rules([rewrite(L,R)|Rules], Out) :- true |
+    Out = [rw(L,R)|Rest], prototype_rules(Rules, Rest).
+
+reference(0, _, Graph, Out) :- true | Out = Graph.
+reference(N, Rules, Graph, Out) :- N > 0 |
+    egraph:step(Rules, Graph, Next, Changed),
+    continue_reference(Changed, N, Rules, Next, Out).
+
+continue_reference(no, _, _, Graph, Out) :- true | Out = Graph.
+continue_reference(yes, N, Rules, Graph, Out) :- true |
+    Left := N - 1, reference(Left, Rules, Graph, Out).
+
+verify(saturated(tables(_,Actual,_,_)), Reference, Checks, Report) :- true |
+    assertions(Checks, Actual, Reference, Report).
+verify(limit(tables(_,Actual,_,_)), Reference, Checks, Report) :- true |
+    assertions(Checks, Actual, Reference, Report).
+verify(error(E), _, _, Report) :- true | Report = failure(E).
+
+assertions([], _, _, Report) :- true | Report = pass.
+assertions([check(Expected,A,B)|Checks], Actual, Reference, Report) :- true |
+    egraph:same_class(A, B, Actual, Next, Verdict),
+    egraph:same_class(A, B, Reference, RefNext, RefVerdict),
+    check_verdict(Expected, Verdict, RefVerdict, Next, RefNext, Checks, Report).
+
+check_verdict(Expected, Expected, Expected, Next, RefNext, Checks, Report) :- true |
+    assertions(Checks, Next, RefNext, Report).
+otherwise.
+check_verdict(Expected, Actual, Reference, _, _, _, Report) :- true |
+    Report = failure(verdict(Expected,Actual,Reference)).
+
+emit(pass, Out) :- true | term:text("pass", Out, [nl,fflush(_)]).
+emit(failure(E), Out) :- true |
+    term:text("FAIL ", Out, [puttq(E),nl,fflush(_)]).

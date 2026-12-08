@@ -1,0 +1,17 @@
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In))]),
+    In = [gett(Name)],
+    kml_cases:expression(Name, Expr, Expected),
+    kml_eval:run(Expr, Reference),
+    kml_program:run(Compiled),
+    report(Reference, Compiled, Expected).
+
+report(A, B, Expected) :- compare(A,Expected,X), X =:= 0, compare(B,Expected,Y), Y =:= 0 |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("ok   kml-compiled", Out, [nl,fflush(_)]).
+otherwise.
+report(A, B, Expected) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("FAIL kml-compiled", Out, [nl,puttq(A),nl,puttq(B),nl,puttq(Expected),nl,fflush(_)]).

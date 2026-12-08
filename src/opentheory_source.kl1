@@ -1,0 +1,112 @@
+% OpenTheory article tokens, with one instruction per physical line.
+% Names are byte sequences; their UTF-8 and namespace interpretation belongs
+% to the importer. Numeric literals retain decimal digits.
+:- module opentheory_source.
+
+read(Bytes, Out) :- true | lines(Bytes, 1, [], Out).
+
+lines([], _, Rev, Out) :- true |
+    mm0_binary:reverse(Rev, [], Tokens), Out = ok(Tokens).
+lines([C|Rest], Line, Rev, Out) :- true |
+    line([C|Rest], [], Bytes, Tail), instruction(Bytes, Token),
+    next(Token, Tail, Line, Rev, Out).
+
+line([], Rev, Out, Tail) :- true | mm0_binary:reverse(Rev, [], Out), Tail = [].
+line([10|Tail], Rev, Out, Rest) :- true |
+    mm0_binary:reverse(Rev, [], Out), Rest = Tail.
+otherwise.
+line([C|Cs], Rev, Out, Tail) :- true | line(Cs, [C|Rev], Out, Tail).
+
+instruction([], Out) :- true | Out = skip.
+instruction([35|_], Out) :- true | Out = skip.
+instruction([34|Rest], Out) :- true | quoted(Rest, [], Out).
+otherwise.
+instruction(Bytes, Out) :- true | strip(Bytes, Trim), bare(Trim, Out).
+
+strip([C|Rest], Out) :- C =:= 32 | strip(Rest, Out).
+strip([C|Rest], Out) :- C >= 9, C =< 13 | strip(Rest, Out).
+otherwise.
+strip(Bytes, Out) :- true |
+    mm0_binary:reverse(Bytes, [], Reverse), trim_end(Reverse, Trim),
+    mm0_binary:reverse(Trim, [], Out).
+
+trim_end([C|Rest], Out) :- C =:= 32 | trim_end(Rest, Out).
+trim_end([C|Rest], Out) :- C >= 9, C =< 13 | trim_end(Rest, Out).
+otherwise.
+trim_end(Bytes, Out) :- true | Out = Bytes.
+
+bare([], Out) :- true | Out = skip.
+bare([C|Rest], Out) :- C >= 48, C =< 57 |
+    digits(Rest, Good), number(Good, positive, [C|Rest], Out).
+bare([45,C|Rest], Out) :- C >= 48, C =< 57 |
+    digits(Rest, Good), number(Good, negative, [C|Rest], Out).
+otherwise.
+bare(Bytes, Out) :- true | command(Bytes, Out).
+
+digits([], Good) :- true | Good = true.
+digits([C|Rest], Good) :- C >= 48, C =< 57 | digits(Rest, Good).
+otherwise.
+digits(_, Good) :- true | Good = false.
+
+number(true, Sign, Digits, Out) :- true | Out = ok(integer(Sign,Digits)).
+number(false, _, _, Out) :- true | Out = error(invalid_number).
+
+quoted([], _, Out) :- true | Out = error(unterminated_name).
+quoted([34|Rest], Rev, Out) :- true |
+    strip(Rest, Tail), finish_name(Tail, Rev, Out).
+quoted([92,34|Rest], Rev, Out) :- true | quoted(Rest, [34|Rev], Out).
+quoted([92,92|Rest], Rev, Out) :- true | quoted(Rest, [92|Rev], Out).
+otherwise.
+quoted([92|_], _, Out) :- true | Out = error(invalid_name_escape).
+otherwise.
+quoted([C|Rest], Rev, Out) :- C >= 32, C =\= 127 | quoted(Rest, [C|Rev], Out).
+otherwise.
+quoted(_, _, Out) :- true | Out = error(invalid_name_byte).
+
+finish_name([], Rev, Out) :- true |
+    mm0_binary:reverse(Rev, [], Name), Out = ok(name(Name)).
+otherwise.
+finish_name(_, _, Out) :- true | Out = error(trailing_name_input).
+
+next(skip, Tail, Line, Rev, Out) :- true |
+    N := Line + 1, lines(Tail, N, Rev, Out).
+next(ok(Token), Tail, Line, Rev, Out) :- true |
+    N := Line + 1, lines(Tail, N, [at(Line,Token)|Rev], Out).
+next(error(E), _, Line, _, Out) :- true | Out = error(at(Line,E)).
+
+command([97,98,115,84,101,114,109], Out) :- true | Out = ok(command('absTerm')).
+command([97,98,115,84,104,109], Out) :- true | Out = ok(command('absThm')).
+command([97,112,112,84,101,114,109], Out) :- true | Out = ok(command('appTerm')).
+command([97,112,112,84,104,109], Out) :- true | Out = ok(command('appThm')).
+command([97,115,115,117,109,101], Out) :- true | Out = ok(command('assume')).
+command([97,120,105,111,109], Out) :- true | Out = ok(command('axiom')).
+command([98,101,116,97,67,111,110,118], Out) :- true | Out = ok(command('betaConv')).
+command([99,111,110,115], Out) :- true | Out = ok(command('cons')).
+command([99,111,110,115,116], Out) :- true | Out = ok(command('const')).
+command([99,111,110,115,116,84,101,114,109], Out) :- true | Out = ok(command('constTerm')).
+command([100,101,100,117,99,116,65,110,116,105,115,121,109], Out) :- true | Out = ok(command('deductAntisym')).
+command([100,101,102], Out) :- true | Out = ok(command('def')).
+command([100,101,102,105,110,101,67,111,110,115,116], Out) :- true | Out = ok(command('defineConst')).
+command([100,101,102,105,110,101,67,111,110,115,116,76,105,115,116], Out) :- true | Out = ok(command('defineConstList')).
+command([100,101,102,105,110,101,84,121,112,101,79,112], Out) :- true | Out = ok(command('defineTypeOp')).
+command([101,113,77,112], Out) :- true | Out = ok(command('eqMp')).
+command([104,100,84,108], Out) :- true | Out = ok(command('hdTl')).
+command([110,105,108], Out) :- true | Out = ok(command('nil')).
+command([111,112,84,121,112,101], Out) :- true | Out = ok(command('opType')).
+command([112,111,112], Out) :- true | Out = ok(command('pop')).
+command([112,114,97,103,109,97], Out) :- true | Out = ok(command('pragma')).
+command([112,114,111,118,101,72,121,112], Out) :- true | Out = ok(command('proveHyp')).
+command([114,101,102], Out) :- true | Out = ok(command('ref')).
+command([114,101,102,108], Out) :- true | Out = ok(command('refl')).
+command([114,101,109,111,118,101], Out) :- true | Out = ok(command('remove')).
+command([115,117,98,115,116], Out) :- true | Out = ok(command('subst')).
+command([115,121,109], Out) :- true | Out = ok(command('sym')).
+command([116,104,109], Out) :- true | Out = ok(command('thm')).
+command([116,114,97,110,115], Out) :- true | Out = ok(command('trans')).
+command([116,121,112,101,79,112], Out) :- true | Out = ok(command('typeOp')).
+command([118,97,114], Out) :- true | Out = ok(command('var')).
+command([118,97,114,84,101,114,109], Out) :- true | Out = ok(command('varTerm')).
+command([118,97,114,84,121,112,101], Out) :- true | Out = ok(command('varType')).
+command([118,101,114,115,105,111,110], Out) :- true | Out = ok(command('version')).
+otherwise.
+command(Bytes, Out) :- true | Out = error(unknown_command(Bytes)).

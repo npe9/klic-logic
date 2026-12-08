@@ -1,0 +1,9 @@
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In)),stdout(normal(Out))]),
+    In = [gett(Request)], derive(Request, Result),
+    Out = [puttq(Result),nl,fflush(_)].
+
+derive(derive(Facts,Rules,Rounds), Result) :- true |
+    omp_rules:derive_facts(Facts, Rules, Rounds, Result).

@@ -1,0 +1,14 @@
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In)),stdout(normal(Out))]),
+    In = [gett(Commands)], kml_table:operation(empty, [], Initial),
+    run(Commands, Initial, Out).
+
+run([], _, Out) :- true | Out = [fflush(_)].
+run([put(K,V)|Rest], ok(Table), Out) :- true |
+    kml_table:operation(put, [Table,text(K),V], Next),
+    Out = [puttq(Next),nl|More], run(Rest, Next, More).
+run([remove(K)|Rest], ok(Table), Out) :- true |
+    kml_table:operation(remove, [Table,text(K)], Next),
+    Out = [puttq(Next),nl|More], run(Rest, Next, More).

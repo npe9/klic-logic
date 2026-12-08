@@ -1,0 +1,43 @@
+% KML strings are immutable sequences of bytes. Native strings are
+% accepted at the bootstrap AST boundary and decoded before execution.
+:- module kml_string.
+
+native_bytes(Text, Bytes) :- string(Text, Length, 8) |
+    decode(Text, 0, Length, Bytes).
+
+decode(_, I, Length, Bytes) :- I >= Length | Bytes = [].
+decode(Text, I, Length, Bytes) :- I < Length, string_element(Text,I,B) |
+    Bytes = [B|Rest], Next := I + 1, decode(Text, Next, Length, Rest).
+
+literal(Bytes, Result) :- true |
+    valid_bytes(Bytes, Valid), literal_result(Valid, Bytes, Result).
+
+valid_bytes([], Valid) :- true | Valid = true.
+valid_bytes([B|Rest], Valid) :- integer(B), B >= 0, B =< 255 | valid_bytes(Rest, Valid).
+otherwise.
+valid_bytes(_, Valid) :- true | Valid = false.
+
+literal_result(true, Bytes, Result) :- true | Result = ok(text(Bytes)).
+literal_result(false, _, Result) :- true | Result = error(invalid_string).
+
+operation(concat, text(A), text(B), Result) :- true |
+    append(A, B, Joined), Result = ok(text(Joined)).
+operation(equal, text(A), text(B), Result) :- true |
+    equal(A, B, Same), Result = ok(Same).
+otherwise.
+operation(_, _, _, Result) :- true | Result = error(invalid_string_operands).
+
+append([], B, Out) :- true | Out = B.
+append([Head|Tail], B, Out) :- true |
+    Out = [Head|Rest], append(Tail, B, Rest).
+
+equal(A, A, Out) :- true | Out = true.
+otherwise.
+equal(_, _, Out) :- true | Out = false.
+
+order([], [], Out) :- true | Out = equal.
+order([], [_|_], Out) :- true | Out = less.
+order([_|_], [], Out) :- true | Out = greater.
+order([A|_], [B|_], Out) :- A < B | Out = less.
+order([A|_], [B|_], Out) :- A > B | Out = greater.
+order([A|As], [B|Bs], Out) :- A =:= B | order(As, Bs, Out).

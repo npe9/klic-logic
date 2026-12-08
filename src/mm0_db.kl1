@@ -1,0 +1,99 @@
+% Verify the declarations of a self-contained MMB. The binary
+% axioms are the input trust boundary. Declarations enter the proof context
+% only after their frame and body have been checked.
+:- module mm0_db.
+
+verify(Bytes, Result) :- true |
+    mm0_binary:read(Bytes, Header), mm0_binary:declarations(Bytes, Decls),
+    mm0_binary:statements(Bytes, Frames), ready(Header, Decls, Frames, Bytes, Result).
+
+ready(error(E), _, _, _, Out) :- true | Out = error(E).
+ready(ok(_), error(E), _, _, Out) :- true | Out = error(E).
+ready(ok(_), ok(_), error(E), _, Out) :- true | Out = error(E).
+ready(ok(container(header(_,_,_,_,_,ProofAt,_),_)), ok(Tables), ok(Frames), Bytes, Out) :- true |
+    mm0_binary:take(ProofAt, Bytes, Data, _),
+    walk(Frames, Tables, Data, state(0,0,0,0,context([],[],[])), Out).
+
+walk([], tables([],[],[]), _, state(_,_,_,N,_), Out) :- true | Out = ok(N).
+walk([statement(At,Tag,Body)|Rest], Tables, Data, State, Out) :- true |
+    declare(Tag, Body, Tables, Data, State, Checked),
+    advance(Checked, At, Rest, Data, Out).
+
+advance(error(E), At, _, _, Out) :- true | Out = error(statement(At,E)).
+advance(ok(Tables,State), _, Rest, Data, Out) :- true | walk(Rest, Tables, Data, State, Out).
+
+declare(4, [], tables([Sort|Sorts],T,H), _, state(SI,TI,HI,N,context(S,Terms,Rules)), Out) :- true |
+    subst:bind(SI, Sort, S, Added), Next := SI + 1,
+    Out = ok(tables(Sorts,T,H),state(Next,TI,HI,N,context(Added,Terms,Rules))).
+declare(5, [], tables(S,[term_decl(Args,Ret,0,At)|T],H), _, State, Out) :- true |
+    State = state(Active,_,_,_,context(Sorts,_,_)),
+    declaration_args([Ret|Args], Active, Sorts, Valid),
+    publish_term(Valid, term_decl(Args,Ret,0,At), tables(S,T,H), State, Out).
+declare(Tag, Body, tables(S,[term_decl(Args,Ret,1,At)|T],H), Data, State, Out) :-
+    Tag =:= 5 |
+    check_definition(Args, Ret, At, Body, Data, tables(S,T,H), State, Out).
+declare(13, Body, tables(S,[term_decl(Args,Ret,1,At)|T],H), Data, State, Out) :- true |
+    check_definition(Args, Ret, At, Body, Data, tables(S,T,H), State, Out).
+declare(Tag, Body, tables(S,T,[theorem_decl(Args,Ptr)|H]), Data, State, Out) :-
+    Tag =:= 2 |
+    check_rule(axiom, Args, Ptr, Body, Data, tables(S,T,H), State, Out).
+declare(Tag, Body, tables(S,T,[theorem_decl(Args,Ptr)|H]), Data, State, Out) :-
+    Tag =:= 6 |
+    check_rule(theorem, Args, Ptr, Body, Data, tables(S,T,H), State, Out).
+declare(Tag, Body, tables(S,T,[theorem_decl(Args,Ptr)|H]), Data, State, Out) :-
+    Tag =:= 14 |
+    check_rule(theorem, Args, Ptr, Body, Data, tables(S,T,H), State, Out).
+otherwise.
+declare(Tag, _, _, _, _, Out) :- true | Out = error(unsupported_or_invalid_declaration(Tag)).
+
+declaration_args([], _, _, Valid) :- true | Valid = true.
+declaration_args([arg(S,free,_)|Rest], Active, Sorts, Valid) :- S < Active |
+    declaration_args(Rest, Active, Sorts, Valid).
+declaration_args([arg(S,bound,_)|Rest], Active, Sorts, Valid) :- S < Active |
+    subst:lookup(S, Sorts, Found), bound_sort(Found, Rest, Active, Sorts, Valid).
+otherwise.
+declaration_args(_, _, _, Valid) :- true | Valid = false.
+
+bound_sort(some(sort(Flags)), Rest, Active, Sorts, Valid) :- (Flags / 2) mod 2 =:= 0 |
+    declaration_args(Rest, Active, Sorts, Valid).
+otherwise.
+bound_sort(_, _, _, _, Valid) :- true | Valid = false.
+
+publish_term(false, _, _, _, Out) :- true | Out = error(invalid_term_signature).
+publish_term(true, Decl, Tables, state(SI,TI,HI,N,context(S,Terms,Rules)), Out) :- true |
+    subst:bind(TI, Decl, Terms, Added), Next := TI + 1,
+    Out = ok(Tables,state(SI,Next,HI,N,context(S,Added,Rules))).
+
+check_definition(Args, Ret, At, Body, Data, Tables, State, Out) :- true |
+    State = state(Active,_,_,_,context(Sorts,_,_)),
+    declaration_args([Ret|Args], Active, Sorts, Valid),
+    replay_definition(Valid, Args, Ret, At, Body, Data, Tables, State, Out).
+
+replay_definition(false, _, _, _, _, _, _, _, Out) :- true | Out = error(invalid_term_signature).
+replay_definition(true, Args, Ret, At, Body, Data, Tables, State, Out) :- true |
+    mm0_binary:skip(At, Data, Unify), State = state(_,_,_,_,Context),
+    mm0_replay:declaration(definition(Ret), Body, Args, Unify, Context, Checked),
+    publish_definition(Checked, term_decl(Args,Ret,1,definition(Unify)), Tables, State, Out).
+
+publish_definition(error(E), _, _, _, Out) :- true | Out = error(E).
+publish_definition(ok, Decl, Tables, State, Out) :- true |
+    publish_term(true, Decl, Tables, State, Out).
+
+check_rule(Kind, Args, Ptr, Body, Data, Tables, State, Out) :- true |
+    State = state(Active,_,_,_,context(Sorts,_,_)),
+    declaration_args(Args, Active, Sorts, Valid),
+    replay_rule(Valid, Kind, Args, Ptr, Body, Data, Tables, State, Out).
+
+replay_rule(false, _, _, _, _, _, _, _, Out) :- true | Out = error(invalid_theorem_signature).
+replay_rule(true, Kind, Args, Ptr, Body, Data, Tables, State, Out) :- true |
+    mm0_binary:skip(Ptr, Data, Unify), State = state(_,_,_,_,Context),
+    mm0_replay:declaration(Kind, Body, Args, Unify, Context, Checked),
+    publish_rule(Checked, Kind, rule(Args,Unify), Tables, State, Out).
+
+publish_rule(error(E), _, _, _, _, Out) :- true | Out = error(E).
+publish_rule(ok, Kind, Rule, Tables, state(SI,TI,HI,N,context(S,T,Rules)), Out) :- true |
+    proved_count(Kind, N, Count), subst:bind(HI, Rule, Rules, Added), Next := HI + 1,
+    Out = ok(Tables,state(SI,TI,Next,Count,context(S,T,Added))).
+
+proved_count(axiom, N, Out) :- true | Out = N.
+proved_count(theorem, N, Out) :- true | Out := N + 1.

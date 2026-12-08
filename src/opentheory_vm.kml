@@ -1,0 +1,169 @@
+datatype ot_token = OtName(string) | OtNumber(exact_int) | OtCommand(string);;
+datatype ot_tokens = OtEnd | OtToken(ot_token,ot_tokens);;
+datatype ot_list('a) = OtNil | OtCons('a,ot_list('a));;
+datatype ot_object('a) =
+    NameObject(string)
+  | NumberObject(exact_int)
+  | TypeOperator(string)
+  | TypeObject(hol_type)
+  | VariableObject(string,hol_type)
+  | ConstantObject(string)
+  | EqualityFunction
+  | EqualityApplied(hol_term)
+  | TermObject(hol_term)
+  | ListObject(ot_list(ot_object('a)))
+  | ProofObject('a);;
+datatype ot_result = OtVerified | OtInvalid(exact_int);;
+
+signature OPENTHEORY = sig
+    type t;
+    val verify : ot_tokens -> ot_result;
+end;;
+
+structure OpenTheory :> OPENTHEORY = struct
+    type t = unit;;
+
+    local proof = fun answer -> fun stack ->
+        match answer with
+        | Rejected -> Rejected
+        | Accepted(th) -> Accepted(OtCons(ProofObject(th),stack));;
+
+    local unary = fun rule -> fun stack ->
+        match stack with
+        | OtCons(ProofObject(th),rest) -> proof (rule th) rest
+        | _ -> Rejected;;
+
+    local binary = fun rule -> fun stack ->
+        match stack with
+        | OtCons(ProofObject(b),OtCons(ProofObject(a),rest)) -> proof (rule a b) rest
+        | _ -> Rejected;;
+
+    local types = fun name -> fun args ->
+        match name with
+        | "bool" -> (match args with OtNil -> Accepted(Bool) | _ -> Rejected)
+        | "fun" -> (match args with
+            | OtCons(TypeObject(a),OtCons(TypeObject(b),OtNil)) -> Accepted(Arrow(a,b))
+            | _ -> Rejected)
+        | _ -> Rejected;;
+
+    local apply = fun f -> fun x ->
+        match f with
+        | TermObject(term) -> Accepted(TermObject(Apply(term,x)))
+        | EqualityFunction -> Accepted(EqualityApplied(x))
+        | EqualityApplied(left) -> Accepted(TermObject(Equal(left,x)))
+        | _ -> Rejected;;
+
+    local type_step = fun command -> fun stack ->
+        match command with
+        | "typeOp" -> (match stack with
+            | OtCons(NameObject(n),tail) -> Accepted(OtCons(TypeOperator(n),tail))
+            | _ -> Rejected)
+        | "varType" -> (match stack with
+            | OtCons(NameObject(n),tail) -> Accepted(OtCons(TypeObject(TypeVar(n)),tail))
+            | _ -> Rejected)
+        | "opType" -> (match stack with
+            | OtCons(ListObject(args),OtCons(TypeOperator(n),tail)) -> (match types n args with
+                | Accepted(t) -> Accepted(OtCons(TypeObject(t),tail))
+                | Rejected -> Rejected)
+            | _ -> Rejected)
+        | _ -> Rejected;;
+
+    local term_step = fun command -> fun stack ->
+        match command with
+        | "var" -> (match stack with
+            | OtCons(TypeObject(t),OtCons(NameObject(n),tail)) -> Accepted(OtCons(VariableObject(n,t),tail))
+            | _ -> Rejected)
+        | "varTerm" -> (match stack with
+            | OtCons(VariableObject(n,t),tail) -> Accepted(OtCons(TermObject(Free(n,t)),tail))
+            | _ -> Rejected)
+        | "const" -> (match stack with
+            | OtCons(NameObject(n),tail) -> Accepted(OtCons(ConstantObject(n),tail))
+            | _ -> Rejected)
+        | "constTerm" -> (match stack with
+            | OtCons(TypeObject(Arrow(a,Arrow(b,Bool))),OtCons(ConstantObject("="),tail)) ->
+                (* Use the kernel's own type equality via the type of an equality. *)
+                (match Hol.type_of (Equal(Free("a",a),Free("b",b))) with
+                    | Accepted(_) -> Accepted(OtCons(EqualityFunction,tail))
+                    | Rejected -> Rejected)
+            | _ -> Rejected)
+        | "appTerm" -> (match stack with
+            | OtCons(TermObject(x),OtCons(f,tail)) -> (match apply f x with
+                | Accepted(result) -> Accepted(OtCons(result,tail))
+                | Rejected -> Rejected)
+            | _ -> Rejected)
+        | _ -> Rejected;;
+
+    local inference = fun command -> fun stack ->
+        match command with
+        | "assume" -> (match stack with
+            | OtCons(TermObject(t),rest) -> proof (Hol.assume t) rest
+            | _ -> Rejected)
+        | "refl" -> (match stack with
+            | OtCons(TermObject(t),rest) -> proof (Hol.refl t) rest
+            | _ -> Rejected)
+        | "betaConv" -> (match stack with
+            | OtCons(TermObject(t),rest) -> proof (Hol.beta t) rest
+            | _ -> Rejected)
+        | "sym" -> unary Hol.sym stack
+        | "trans" -> binary Hol.trans stack
+        | "appThm" -> binary Hol.mk_comb stack
+        | "eqMp" -> binary Hol.eq_mp stack
+        | "deductAntisym" -> binary (fun a -> fun b -> Accepted(Hol.deduct_antisym a b)) stack
+        | "absThm" -> (match stack with
+            | OtCons(ProofObject(th),OtCons(VariableObject(n,t),rest)) -> proof (Hol.abs (Free(n,t)) th) rest
+            | _ -> Rejected)
+        | _ -> Rejected;;
+
+    local stack_step = fun command -> fun stack ->
+        match command with
+        | "nil" -> Accepted(OtCons(ListObject(OtNil),stack))
+        | "cons" -> (match stack with
+            | OtCons(ListObject(xs),OtCons(x,rest)) -> Accepted(OtCons(ListObject(OtCons(x,xs)),rest))
+            | _ -> Rejected)
+        | "pop" -> (match stack with OtCons(_,rest) -> Accepted(rest) | _ -> Rejected)
+        | _ -> Rejected;;
+
+    local hypotheses =
+        let rec convert objects = match objects with
+            | OtNil -> Accepted(NoHypotheses)
+            | OtCons(TermObject(t),rest) -> (match convert rest with
+                | Accepted(h) -> Accepted(Hypothesis(t,h))
+                | Rejected -> Rejected)
+            | _ -> Rejected
+        in convert;;
+
+    local exported = fun stack ->
+        match stack with
+        | OtCons(TermObject(c),OtCons(ListObject(hs),OtCons(ProofObject(th),tail))) ->
+            (match hypotheses hs with
+                | Accepted(h) -> (match Hol.matches h c th with true -> Accepted(tail) | false -> Rejected)
+                | Rejected -> Rejected)
+        | _ -> Rejected;;
+
+    local execute =
+        let rec run tokens = fun stack -> fun line -> fun seen ->
+            let after = fun result -> fun tail -> match result with
+                | Accepted(next) -> run tail next (line + 1) seen
+                | Rejected -> OtInvalid(line)
+            in match tokens with
+            | OtEnd -> (match stack with OtNil -> (match seen with true -> OtVerified | false -> OtInvalid(line)) | _ -> OtInvalid(line))
+            | OtToken(OtName(n),tail) -> run tail (OtCons(NameObject(n),stack)) (line + 1) seen
+            | OtToken(OtNumber(n),tail) -> run tail (OtCons(NumberObject(n),stack)) (line + 1) seen
+            | OtToken(OtCommand("thm"),tail) -> (match exported stack with
+                | Accepted(next) -> run tail next (line + 1) true
+                | Rejected -> OtInvalid(line))
+            | OtToken(OtCommand(cmd),tail) ->
+                (match stack_step cmd stack with
+                | Accepted(next) -> after (Accepted(next)) tail
+                | Rejected -> (match type_step cmd stack with
+                    | Accepted(next) -> after (Accepted(next)) tail
+                    | Rejected -> (match term_step cmd stack with
+                        | Accepted(next) -> after (Accepted(next)) tail
+                        | Rejected -> after (inference cmd stack) tail)))
+        in run;;
+
+    let verify = fun tokens ->
+        match tokens with
+        | OtToken(OtNumber(6),OtToken(OtCommand("version"),rest)) -> execute rest OtNil 3 false
+        | _ -> OtInvalid(1);;
+end;;

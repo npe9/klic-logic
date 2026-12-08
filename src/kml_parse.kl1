@@ -1,0 +1,585 @@
+% Parse ML-like expressions into the checked bootstrap AST.
+:- module kml_parse.
+
+parse(Text, Result) :- true |
+    kml_lex:tokenize(Text, Lexed), parse_tokens(Lexed, Result).
+
+parse_bytes(Bytes, Result) :- true |
+    kml_lex:tokenize_bytes(Bytes, Lexed), parse_tokens(Lexed, Result).
+
+parse_tokens(error(E), Result) :- true | Result = error(E).
+parse_tokens(ok(Tokens), Result) :- true |
+    keywords(Tokens, Input), declarations(Input, [], [], [], Result).
+
+keywords([], Out) :- true | Out = [].
+keywords([token(At,symbol(59)),token(_,symbol(59))|Tokens], Out) :- true |
+    Out = [token(At,terminator)|Rest], keywords(Tokens, Rest).
+keywords([token(At,symbol(58)),token(_,symbol(62))|Tokens], Out) :- true |
+    Out = [token(At,opaque_ascription)|Rest], keywords(Tokens, Rest).
+otherwise.
+keywords([token(At,Kind)|Tokens], Out) :- true |
+    keyword(Kind, Key), Out = [token(At,Key)|Rest], keywords(Tokens, Rest).
+
+keyword(id([108,101,116]), Key) :- true | Key = let.
+keyword(id([114,101,99]), Key) :- true | Key = rec.
+keyword(id([105,110]), Key) :- true | Key = in.
+keyword(id([102,117,110]), Key) :- true | Key = fun.
+keyword(id([114,101,102]), Key) :- true | Key = ref.
+keyword(id([114,97,105,115,101]), Key) :- true | Key = raise.
+keyword(id([116,114,121]), Key) :- true | Key = try.
+keyword(id([119,105,116,104]), Key) :- true | Key = with.
+keyword(id([116,114,117,101]), Key) :- true | Key = boolean(true).
+keyword(id([102,97,108,115,101]), Key) :- true | Key = boolean(false).
+keyword(id([109,97,116,99,104]), Key) :- true | Key = match.
+keyword(id([95]), Key) :- true | Key = wildcard.
+keyword(id([C|Cs]), Key) :- C >= 65, C =< 90 | Key = constructor([C|Cs]).
+keyword(id([100,97,116,97,116,121,112,101]), Key) :- true | Key = datatype.
+keyword(id([101,120,99,101,112,116,105,111,110]), Key) :- true | Key = exception.
+keyword(id([115,105,103,110,97,116,117,114,101]), Key) :- true | Key = signature.
+keyword(id([115,105,103]), Key) :- true | Key = sig.
+keyword(id([115,116,114,117,99,116,117,114,101]), Key) :- true | Key = structure.
+keyword(id([115,116,114,117,99,116]), Key) :- true | Key = struct.
+keyword(id([101,110,100]), Key) :- true | Key = end.
+keyword(id([116,121,112,101]), Key) :- true | Key = type.
+keyword(id([118,97,108]), Key) :- true | Key = val.
+keyword(id([108,111,99,97,108]), Key) :- true | Key = local.
+keyword(id([102,111,114,97,108,108]), Key) :- true | Key = forall.
+otherwise.
+keyword(Kind, Key) :- true | Key = Kind.
+
+finish(ok(Expr,[token(_,eof)]), Result) :- true | Result = ok(Expr).
+otherwise.
+finish(Parsed, Result) :- true | expected(Parsed, end_of_source, Result).
+
+expected(error(E), _, Result) :- true | Result = error(E).
+expected(ok(_,[token(At,Found)|_]), What, Result) :- true |
+    Result = error(parse(At,expected(What,Found))).
+
+expression(Tokens, Min, Result) :- true |
+    prefix(Tokens, Parsed), continue(Parsed, Min, Result).
+
+continue(error(E), _, Result) :- true | Result = error(E).
+continue(ok(Left,[token(At,Kind)|Rest]), Min, Result) :- true |
+    binding_power(Kind, Rule), infix(Rule, Left, [token(At,Kind)|Rest], Min, Result).
+
+binding_power(symbol(59), Rule) :- true | Rule = binary(1,1,sequence).
+binding_power(text_equal, Rule) :- true | Rule = binary(2,3,text_equal).
+binding_power(assign, Rule) :- true | Rule = binary(2,2,assignment).
+binding_power(symbol(94), Rule) :- true | Rule = binary(3,3,concat).
+binding_power(symbol(43), Rule) :- true | Rule = binary(3,4,add).
+binding_power(symbol(45), Rule) :- true | Rule = binary(3,4,subtract).
+binding_power(symbol(42), Rule) :- true | Rule = binary(4,5,multiply).
+binding_power(constructor(_), Rule) :- true | Rule = application.
+binding_power(id(_), Rule) :- true | Rule = application.
+binding_power(boolean(_), Rule) :- true | Rule = application.
+binding_power(string(_), Rule) :- true | Rule = application.
+binding_power(integer(_), Rule) :- true | Rule = application.
+binding_power(symbol(40), Rule) :- true | Rule = application.
+otherwise.
+binding_power(_, Rule) :- true | Rule = stop.
+
+infix(binary(P,Next,Op), Left, [_|Rest], Min, Result) :- P >= Min |
+    expression(Rest, Next, Right), combine(Right, Op, Left, Min, Result).
+infix(application, Left, Input, Min, Result) :- Min =< 5 |
+    expression(Input, 6, Right), combine(Right, apply, Left, Min, Result).
+otherwise.
+infix(_, Left, Input, _, Result) :- true | Result = ok(Left,Input).
+
+combine(error(E), _, _, _, Result) :- true | Result = error(E).
+combine(ok(Right,Rest), Op, Left, Min, Result) :- true |
+    node(Op, Left, Right, Expr), continue(ok(Expr,Rest), Min, Result).
+
+node(sequence, L, R, Expr) :- true | Expr = seq(L,R).
+node(assignment, L, R, Expr) :- true | Expr = assign(L,R).
+node(apply, L, R, Expr) :- true | Expr = apply(L,R).
+node(text_equal, L, R, Expr) :- true | Expr = string_binary(equal,L,R).
+node(concat, L, R, Expr) :- true | Expr = string_binary(concat,L,R).
+otherwise.
+node(Op, L, R, Expr) :- true | Expr = exact_binary(Op,L,R).
+
+prefix([token(_,boolean(Value))|Rest], Result) :- true | Result = ok(literal(Value),Rest).
+prefix([token(_,string(Bytes))|Rest], Result) :- true |
+    Result = ok(text_literal(Bytes),Rest).
+prefix([token(_,integer(Digits))|Rest], Result) :- true |
+    exact_node(Digits, Rest, Result).
+prefix([token(_,symbol(45)),token(_,integer(Digits))|Rest], Result) :- true |
+    exact_node([45|Digits], Rest, Result).
+prefix([token(_,constructor(Codes))|Rest], Result) :- true |
+    constructor_or_qualified(Codes, Rest, Result).
+prefix([token(_,match)|Rest], Result) :- true |
+    expression(Rest, 0, Subject), match_arms(Subject, Result).
+prefix([token(_,id(Codes))|Rest], Result) :- true |
+    name(Codes, Name), Result = ok(var(Name),Rest).
+prefix([token(_,symbol(40))|Rest], Result) :- true | parenthesized(Rest, Result).
+prefix([token(_,symbol(33))|Rest], Result) :- true |
+    expression(Rest, 6, Operand), unary(Operand, deref, Result).
+prefix([token(_,ref)|Rest], Result) :- true |
+    expression(Rest, 6, Operand), unary(Operand, ref, Result).
+prefix([token(_,raise)|Rest], Result) :- true |
+    expression(Rest, 6, Operand), unary(Operand, raise, Result).
+prefix([token(_,fun)|Rest], Result) :- true | lambda(Rest, Result).
+prefix([token(_,let)|Rest], Result) :- true | binding(Rest, Result).
+prefix([token(_,try)|Rest], Result) :- true |
+    expression(Rest, 0, Protected), handler(Protected, Result).
+otherwise.
+prefix(Tokens, Result) :- true | expected(ok(none,Tokens), expression, Result).
+
+exact_node(Digits, Rest, Result) :- true |
+    generic:new(string, Text, Digits, 8), Result = ok(exact_integer(Text),Rest).
+
+name(Codes, Name) :- true |
+    generic:new(string, Text, Codes, 8), atom_table:make_atom(Text, Name).
+
+parenthesized([token(_,symbol(41))|Rest], Result) :- true | Result = ok(literal(unit),Rest).
+otherwise.
+parenthesized(Input, Result) :- true | expression(Input, 0, Inner), close(Inner, Result).
+
+close(ok(Expr,[token(_,symbol(41))|Rest]), Result) :- true | Result = ok(Expr,Rest).
+otherwise.
+close(Parsed, Result) :- true | expected(Parsed, closing_parenthesis, Result).
+
+unary(error(E), _, Result) :- true | Result = error(E).
+unary(ok(Expr,Rest), deref, Result) :- true | Result = ok(deref(Expr),Rest).
+unary(ok(Expr,Rest), ref, Result) :- true | Result = ok(ref(Expr),Rest).
+unary(ok(Expr,Rest), raise, Result) :- true | Result = ok(raise(Expr),Rest).
+
+lambda([token(_,id(Codes)),token(_,arrow)|Rest], Result) :- true |
+    name(Codes, Name), expression(Rest, 0, Body), wrap(Body, lambda(Name), Result).
+otherwise.
+lambda([token(_,id(_))|Rest], Result) :- true | expected(ok(none,Rest), arrow, Result).
+otherwise.
+lambda(Rest, Result) :- true | expected(ok(none,Rest), parameter, Result).
+
+binding([token(_,rec),token(_,id(F)),token(_,id(A)),token(_,symbol(61))|Rest], Result) :- true |
+    name(F, Name), name(A, Arg),
+    expression(Rest, 0, Value), binding_body(Value, recursive(Name,Arg), Result).
+binding([token(_,id(Codes)),token(_,symbol(61))|Rest], Result) :- true |
+    name(Codes, Name), expression(Rest, 0, Value), binding_body(Value, local(Name), Result).
+otherwise.
+binding([token(_,rec)|Rest], Result) :- true | expected(ok(none,Rest), recursive_binding, Result).
+binding([token(_,id(_))|Rest], Result) :- true | expected(ok(none,Rest), equals, Result).
+otherwise.
+binding(Rest, Result) :- true | expected(ok(none,Rest), binding_name, Result).
+
+binding_body(ok(Value,[token(_,in)|Rest]), Binding, Result) :- true |
+    expression(Rest, 0, Body), wrap(Body, binding(Binding,Value), Result).
+otherwise.
+binding_body(Parsed, _, Result) :- true | expected(Parsed, in, Result).
+
+handler(ok(Value,[token(_,with),token(_,id(Codes)),token(_,arrow)|Rest]), Result) :- true |
+    name(Codes, Name), expression(Rest, 0, Body), wrap(Body, handler(Value,Name), Result).
+otherwise.
+handler(ok(_,[token(_,with),token(_,id(_))|Rest]), Result) :- true |
+    expected(ok(none,Rest), arrow, Result).
+otherwise.
+handler(ok(_,[token(_,with)|Rest]), Result) :- true |
+    expected(ok(none,Rest), handler_name, Result).
+otherwise.
+handler(Parsed, Result) :- true | expected(Parsed, with, Result).
+
+wrap(error(E), _, Result) :- true | Result = error(E).
+wrap(ok(E,Rest), lambda(Name), Result) :- true | Result = ok(lambda(Name,E),Rest).
+wrap(ok(E,Rest), binding(local(Name),Value), Result) :- true | Result = ok(let(Name,Value,E),Rest).
+wrap(ok(E,Rest), binding(recursive(Name,Arg),Value), Result) :- true |
+    Result = ok(let_rec(Name,Arg,Value,E),Rest).
+wrap(ok(E,Rest), handler(Value,Name), Result) :- true | Result = ok(handle(Value,Name,E),Rest).
+
+% Constructor fields are comma-separated. Unlike function arguments, they
+% remain a single syntax node so the type checker can check constructor arity.
+constructor(Codes, Input, Mode, Result) :- true |
+    name(Codes, Tag), constructor_args(Tag, Input, Mode, Result).
+
+constructor_args(Tag, [token(_,symbol(40))|Rest], Mode, Result) :- true |
+    constructor_fields(Rest, Mode, Fields), constructor_finish(Fields, Tag, Mode, Result).
+otherwise.
+constructor_args(Tag, Input, Mode, Result) :- true |
+    constructor_node(Mode, Tag, [], Node), Result = ok(Node,Input).
+
+constructor_fields([token(_,symbol(41))|Rest], _, Result) :- true |
+    Result = ok([],Rest).
+otherwise.
+constructor_fields(Input, Mode, Result) :- true |
+    field(Input, Mode, Parsed), fields_after(Parsed, Mode, Result).
+
+field(Input, table_operation, Result) :- true | expression(Input, 0, Result).
+field(Input, expression, Result) :- true | expression(Input, 0, Result).
+field(Input, pattern, Result) :- true | pattern(Input, Result).
+field(Input, declaration(Params), Result) :- true | type_expr(Input, Params, Result).
+field(Input, exception_fields, Result) :- true | type_expr(Input, [], Result).
+field(Input, type(Params), Result) :- true | type_expr(Input, Params, Result).
+
+fields_after(ok(Field,[token(_,symbol(44))|Rest]), Mode, Result) :- true |
+    field(Rest, Mode, Parsed), fields_after(Parsed, Mode, Tail), cons(Field, Tail, Result).
+fields_after(ok(Field,[token(_,symbol(41))|Rest]), _, Result) :- true |
+    Result = ok([Field],Rest).
+otherwise.
+fields_after(Parsed, _, Result) :- true | expected(Parsed, comma_or_closing_parenthesis, Result).
+
+cons(_, error(E), Result) :- true | Result = error(E).
+cons(Head, ok(Tail,Rest), Result) :- true | Result = ok([Head|Tail],Rest).
+
+constructor_finish(error(E), _, _, Result) :- true | Result = error(E).
+constructor_finish(ok(Fields,Rest), Tag, Mode, Result) :- true |
+    constructor_node(Mode, Tag, Fields, Node), Result = ok(Node,Rest).
+
+constructor_node(declaration(_), Tag, Fields, Node) :- true | Node = constructor(Tag,Fields).
+constructor_node(exception_fields, Tag, Fields, Node) :- true | Node = exception(Tag,Fields).
+constructor_node(type(_), Tag, Fields, Node) :- true | type_application(Tag, Fields, Node).
+otherwise.
+constructor_node(_, Tag, Fields, Node) :- true | Node = ctor(Tag,Fields).
+
+type_application(Tag, [], Node) :- true | Node = a(Tag).
+type_application(Tag, [F|Fs], Node) :- true | Node = s(Tag,[F|Fs]).
+
+match_arms(ok(Subject,[token(_,with)|Rest]), Result) :- true |
+    first_arm(Rest, Parsed), wrap_match(Parsed, Subject, Result).
+otherwise.
+match_arms(Parsed, Result) :- true | expected(Parsed, with, Result).
+
+first_arm([token(_,symbol(124))|Rest], Result) :- true | arm(Rest, Result).
+otherwise.
+first_arm(Input, Result) :- true | arm(Input, Result).
+
+arm(Input, Result) :- true | pattern(Input, Parsed), arm_body(Parsed, Result).
+
+arm_body(ok(Pattern,[token(_,arrow)|Rest]), Result) :- true |
+    expression(Rest, 0, Body), arm_after(Body, Pattern, Result).
+otherwise.
+arm_body(Parsed, Result) :- true | expected(Parsed, arrow, Result).
+
+arm_after(error(E), _, Result) :- true | Result = error(E).
+arm_after(ok(Body,[token(_,symbol(124))|Rest]), Pattern, Result) :- true |
+    arm(Rest, Other), cons(arm(Pattern,Body), Other, Result).
+otherwise.
+arm_after(ok(Body,Rest), Pattern, Result) :- true |
+    Result = ok([arm(Pattern,Body)],Rest).
+
+wrap_match(error(E), _, Result) :- true | Result = error(E).
+wrap_match(ok(Arms,Rest), Subject, Result) :- true | Result = ok(match(Subject,Arms),Rest).
+
+pattern([token(_,wildcard)|Rest], Result) :- true | Result = ok(wildcard,Rest).
+pattern([token(_,id(Codes))|Rest], Result) :- true |
+    name(Codes, Name), Result = ok(bind(Name),Rest).
+pattern([token(_,constructor(Codes))|Rest], Result) :- true |
+    pattern_constructor(Codes, Rest, Result).
+pattern([token(_,integer(Digits))|Rest], Result) :- true |
+    exact_node(Digits, Rest, Result).
+pattern([token(_,symbol(45)),token(_,integer(Digits))|Rest], Result) :- true |
+    exact_node([45|Digits], Rest, Result).
+pattern([token(_,boolean(Value))|Rest], Result) :- true | Result = ok(literal(Value),Rest).
+pattern([token(_,string(Bytes))|Rest], Result) :- true |
+    Result = ok(text_literal(Bytes),Rest).
+pattern([token(_,symbol(40))|Rest], Result) :- true | pattern_group(Rest, Result).
+otherwise.
+pattern(Tokens, Result) :- true | expected(ok(none,Tokens), pattern, Result).
+
+pattern_group([token(_,symbol(41))|Rest], Result) :- true | Result = ok(literal(unit),Rest).
+otherwise.
+pattern_group(Input, Result) :- true | pattern(Input, Parsed), close(Parsed, Result).
+
+% Top-level declarations end with ;;. Type parameters are named with an
+% apostrophe and resolve to the positional variables of a datatype scheme.
+declarations([token(_,datatype)|Rest], Rev, Sigs, Structures, Result) :- true |
+    datatype_name(Rest, Parsed), declaration_end(Parsed, Rev, Sigs, Structures, Result).
+declarations([token(_,exception)|Rest], Rev, Sigs, Structures, Result) :- true |
+    declared_constructor(Rest, exception_fields, Parsed),
+    declaration_end(Parsed, Rev, Sigs, Structures, Result).
+declarations([token(_,signature)|Rest], Rev, Sigs, Structures, Result) :- true |
+    signature_header(Rest, Parsed), signature_end(Parsed, Rev, Sigs, Structures, Result).
+declarations([token(_,structure)|Rest], Rev, Sigs, Structures, Result) :- true |
+    structure_header(Rest, Sigs, Parsed), structure_end(Parsed, Rev, Sigs, Structures, Result).
+otherwise.
+declarations(Input, Rev, _, RevStructures, Result) :- true |
+    expression(Input, 0, Parsed), finish(Parsed, Expr),
+    reverse_declarations(Rev, [], Decls),
+    reverse_declarations(RevStructures, [], Structures),
+    program(Expr, Decls, Structures, Result).
+
+declaration_end(ok(Decl,[token(_,terminator)|Rest]), Rev, Sigs, Structures, Result) :- true |
+    declarations(Rest, [Decl|Rev], Sigs, Structures, Result).
+otherwise.
+declaration_end(Parsed, _, _, _, Result) :- true | expected(Parsed, declaration_terminator, Result).
+
+reverse_declarations([], Decls, Out) :- true | Out = Decls.
+reverse_declarations([D|Rest], Acc, Out) :- true |
+    reverse_declarations(Rest, [D|Acc], Out).
+
+program(error(E), _, _, Result) :- true | Result = error(E).
+program(ok(Expr), Decls, Structures, Result) :- true | Result = ok(program(Decls,Structures,Expr)).
+
+datatype_name([token(_,id(Codes))|Rest], Result) :- true |
+    name(Codes, Name), datatype_parameters(Rest, Name, Result).
+otherwise.
+datatype_name(Input, Result) :- true | expected(ok(none,Input), datatype_name, Result).
+
+datatype_parameters([token(_,symbol(40))|Rest], Name, Result) :- true |
+    parameters(Rest, 0, [], Parsed), datatype_equals(Parsed, Name, Result).
+otherwise.
+datatype_parameters(Input, Name, Result) :- true |
+    datatype_equals(ok(params(0,[]),Input), Name, Result).
+
+parameters([token(_,symbol(39)),token(At,id(Codes))|Rest], Index, Seen, Result) :- true |
+    parameter_index(Codes, Seen, Existing),
+    parameter_new(Existing, Codes, At, Rest, Index, Seen, Result).
+otherwise.
+parameters(Input, _, _, Result) :- true | expected(ok(none,Input), type_parameter, Result).
+
+parameter_index(_, [], Found) :- true | Found = none.
+parameter_index(Codes, [parameter(Codes,Index)|_], Found) :- true | Found = some(Index).
+otherwise.
+parameter_index(Codes, [_|Rest], Found) :- true | parameter_index(Codes, Rest, Found).
+
+parameter_new(some(_), _, At, _, _, _, Result) :- true |
+    Result = error(parse(At,duplicate_type_parameter)).
+parameter_new(none, Codes, _, Rest, Index, Seen, Result) :- true |
+    Next := Index + 1, parameter_delimiter(Rest, Next, [parameter(Codes,Index)|Seen], Result).
+
+parameter_delimiter([token(_,symbol(44))|Rest], Next, Seen, Result) :- true |
+    parameters(Rest, Next, Seen, Result).
+parameter_delimiter([token(_,symbol(41))|Rest], Next, Seen, Result) :- true |
+    Result = ok(params(Next,Seen),Rest).
+otherwise.
+parameter_delimiter(Input, _, _, Result) :- true |
+    expected(ok(none,Input), comma_or_closing_parenthesis, Result).
+
+datatype_equals(ok(params(Arity,Params),[token(_,symbol(61))|Rest]), Name, Result) :- true |
+    datatype_constructors(Rest, Params, Parsed), datatype_node(Parsed, Name, Arity, Result).
+otherwise.
+datatype_equals(Parsed, _, Result) :- true | expected(Parsed, equals, Result).
+
+datatype_constructors(Input, Params, Result) :- true |
+    declared_constructor(Input, declaration(Params), Parsed),
+    next_constructor(Parsed, Params, Result).
+
+declared_constructor([token(_,constructor(Codes))|Rest], Mode, Result) :- true |
+    constructor(Codes, Rest, Mode, Result).
+otherwise.
+declared_constructor(Input, _, Result) :- true | expected(ok(none,Input), constructor, Result).
+
+next_constructor(error(E), _, Result) :- true | Result = error(E).
+next_constructor(ok(Ctor,[token(_,symbol(124))|Rest]), Params, Result) :- true |
+    datatype_constructors(Rest, Params, Tail), cons(Ctor, Tail, Result).
+otherwise.
+next_constructor(ok(Ctor,Rest), _, Result) :- true | Result = ok([Ctor],Rest).
+
+datatype_node(error(E), _, _, Result) :- true | Result = error(E).
+datatype_node(ok(Ctors,Rest), Name, Arity, Result) :- true |
+    Result = ok(datatype(Name,Arity,Ctors),Rest).
+
+type_expr(Input, Params, Result) :- true |
+    type_atom(Input, Params, Parsed), type_arrow(Parsed, Params, Result).
+
+type_arrow(ok(Arg,[token(_,arrow)|Rest]), Params, Result) :- true |
+    type_expr(Rest, Params, Parsed), arrow_node(Parsed, Arg, Result).
+otherwise.
+type_arrow(Parsed, _, Result) :- true | Result = Parsed.
+
+arrow_node(error(E), _, Result) :- true | Result = error(E).
+arrow_node(ok(T,Rest), A, Result) :- true | Result = ok(s(arrow,[A,T]),Rest).
+
+type_atom([token(_,symbol(39)),token(At,id(Codes))|Rest], Params, Result) :- true |
+    parameter_index(Codes, Params, Found), parameter_type(Found, At, Rest, Result).
+type_atom([token(_,id(Codes))|Rest], Params, Result) :- true |
+    constructor(Codes, Rest, type(Params), Result).
+type_atom([token(_,ref)|Rest], Params, Result) :- true |
+    constructor_args(ref, Rest, type(Params), Result).
+type_atom([token(_,exception)|Rest], Params, Result) :- true |
+    constructor_args(exception, Rest, type(Params), Result).
+type_atom([token(_,symbol(40))|Rest], Params, Result) :- true |
+    type_expr(Rest, Params, Parsed), close(Parsed, Result).
+otherwise.
+type_atom(Input, _, Result) :- true | expected(ok(none,Input), type, Result).
+
+parameter_type(some(Index), _, Rest, Result) :- true | Result = ok(v(Index),Rest).
+parameter_type(none, At, _, Result) :- true | Result = error(parse(At,unknown_type_parameter)).
+
+constructor_or_qualified([84,97,98,108,101], [token(_,symbol(46))|Rest], Result) :- true |
+    table_member(Rest, Result).
+otherwise.
+constructor_or_qualified(Codes, [token(_,symbol(46)),token(_,id(Member))|Rest], Result) :- true |
+    name(Codes, Module), name(Member, Local), Result = ok(var(qualified(Module,Local)),Rest).
+otherwise.
+constructor_or_qualified(_, [token(_,symbol(46))|Rest], Result) :- true |
+    expected(ok(none,Rest), member_name, Result).
+otherwise.
+constructor_or_qualified(Codes, Input, Result) :- true |
+    constructor(Codes, Input, expression, Result).
+
+table_member([token(_,id(Codes))|Rest], Result) :- true |
+    name(Codes, Op), table_call(Rest, Op, Result).
+table_member([token(_,constructor(Codes))|Rest], Result) :- true |
+    lookup_constructor(Codes, Rest, expression, Result).
+otherwise.
+table_member(Input, Result) :- true | expected(ok(none,Input), table_member, Result).
+
+table_call([token(_,symbol(40))|Rest], Op, Result) :- true |
+    constructor_fields(Rest, table_operation, Parsed), table_call_finish(Parsed, Op, Result).
+otherwise.
+table_call(Input, _, Result) :- true | expected(ok(none,Input), opening_parenthesis, Result).
+
+table_call_finish(ok(Args,Rest), Op, Result) :- true | Result = ok(table_op(Op,Args),Rest).
+table_call_finish(error(E), _, Result) :- true | Result = error(E).
+
+pattern_constructor([84,97,98,108,101], [token(_,symbol(46)),token(_,constructor(Codes))|Rest],
+                    Result) :- true |
+    lookup_constructor(Codes, Rest, pattern, Result).
+otherwise.
+pattern_constructor(Codes, Input, Result) :- true | constructor(Codes, Input, pattern, Result).
+
+lookup_constructor([70,111,117,110,100], Input, Mode, Result) :- true |
+    constructor_args(table_lookup(found), Input, Mode, Result).
+lookup_constructor([77,105,115,115,105,110,103], Input, Mode, Result) :- true |
+    constructor_args(table_lookup(missing), Input, Mode, Result).
+otherwise.
+lookup_constructor(Codes, _, _, Result) :- true |
+    name(Codes, Name), Result = error(unknown_table_constructor(Name)).
+
+signature_header([token(At,constructor(Codes)),token(_,symbol(61)),token(_,sig),
+                  token(_,type),token(_,id(Abstract)),token(_,symbol(59))|Rest], Result) :- true |
+    name(Codes, Name), name(Abstract, Type),
+    signature_members(Rest, Type, Members), signature_node(Members, At, Name, Type, Result).
+otherwise.
+signature_header(Input, Result) :- true | expected(ok(none,Input), signature_header, Result).
+
+signature_members([token(_,end)|Rest], _, Result) :- true | Result = ok([],Rest).
+signature_members([token(_,val),token(_,id(Codes)),token(_,symbol(58))|Rest], Abstract, Result) :- true |
+    name(Codes, Member), member_type(Rest, Parsed),
+    signature_member_end(Parsed, Member, Abstract, Result).
+otherwise.
+signature_members(Input, _, Result) :- true | expected(ok(none,Input), signature_member, Result).
+
+member_type([token(_,forall),token(_,symbol(40))|Rest], Result) :- true |
+    parameters(Rest, 0, [], Params), quantified_type(Params, Result).
+otherwise.
+member_type(Input, Result) :- true | type_expr(Input, [], Result).
+
+quantified_type(error(E), Result) :- true | Result = error(E).
+quantified_type(ok(params(N,Params),Input), Result) :- true |
+    type_expr(Input, Params, Parsed), forall_node(Parsed, N, Result).
+
+forall_node(error(E), _, Result) :- true | Result = error(E).
+forall_node(ok(T,Rest), N, Result) :- true | Result = ok(forall(N,T),Rest).
+
+signature_member_end(ok(T,[token(_,symbol(59))|Rest]), Name, Abstract, Result) :- true |
+    public_type(T, Abstract, Public),
+    signature_members(Rest, Abstract, Tail), cons(member(Name,Public), Tail, Result).
+otherwise.
+signature_member_end(Parsed, _, _, Result) :- true | expected(Parsed, semicolon, Result).
+
+public_type(a(Abstract), Abstract, Out) :- true | Out = abstract.
+public_type(forall(N,T), Abstract, Out) :- true |
+    public_type(T, Abstract, Body), Out = forall(N,Body).
+public_type(s(F,Fields), Abstract, Out) :- true |
+    public_types(Fields, Abstract, Types), Out = s(F,Types).
+otherwise.
+public_type(T, _, Out) :- true | Out = T.
+
+public_types([], _, Out) :- true | Out = [].
+public_types([T|Ts], Abstract, Out) :- true |
+    public_type(T, Abstract, Head), public_types(Ts, Abstract, Tail), Out = [Head|Tail].
+
+signature_node(error(E), _, _, _, Result) :- true | Result = error(E).
+signature_node(ok(Members,Rest), At, Name, Type, Result) :- true |
+    Result = ok(signature_at(At,Name,Type,Members),Rest).
+
+signature_end(ok(signature_at(At,Name,Type,Members),[token(_,terminator)|Rest]),
+              Rev, Sigs, Structures, Result) :- true |
+    find_signature(Name, Sigs, Existing),
+    add_signature(Existing, At, Name, Type, Members, Rest, Rev, Sigs, Structures, Result).
+otherwise.
+signature_end(Parsed, _, _, _, Result) :- true | expected(Parsed, declaration_terminator, Result).
+
+find_signature(_, [], Found) :- true | Found = none.
+find_signature(Name, [signature(Name,Abstract,Members)|_], Found) :- true |
+    Found = some(Abstract,Members).
+otherwise.
+find_signature(Name, [_|Rest], Found) :- true | find_signature(Name, Rest, Found).
+
+add_signature(some(_,_), At, Name, _, _, _, _, _, _, Result) :- true |
+    Result = error(parse(At,duplicate_signature(Name))).
+add_signature(none, _, Name, Type, Members, Rest, Rev, Sigs, Structures, Result) :- true |
+    declarations(Rest, Rev, [signature(Name,Type,Members)|Sigs], Structures, Result).
+
+structure_header([token(_,constructor(Module)),token(_,opaque_ascription),token(At,constructor(Sig)),
+                  token(_,symbol(61)),token(_,struct)|Rest], Sigs, Result) :- true |
+    name(Module, Name), name(Sig, Signature),
+    find_signature(Signature, Sigs, Found),
+    structure_representation(Found, Rest, At, Signature, Name, Result).
+otherwise.
+structure_header(Input, _, Result) :- true | expected(ok(none,Input), opaque_structure_header, Result).
+
+structure_representation(none, _, At, Sig, _, Result) :- true |
+    Result = error(parse(At,unknown_signature(Sig))).
+structure_representation(some(Abstract,Members), Input, _, _, Name, Result) :- true |
+    representation(Input, Abstract, Parsed),
+    structure_members_start(Parsed, Name, Abstract, Members, Result).
+
+representation([token(_,type),token(At,id(Codes)),token(_,symbol(61))|Rest], Abstract, Result) :- true |
+    name(Codes, Name), representation_type(Name, Abstract, At, Rest, Result).
+otherwise.
+representation(Input, _, Result) :- true | expected(ok(none,Input), representation, Result).
+
+representation_type(Abstract, Abstract, _, Input, Result) :- true | type_expr(Input, [], Result).
+otherwise.
+representation_type(_, Abstract, At, _, Result) :- true |
+    Result = error(parse(At,expected_representation(Abstract))).
+
+structure_members_start(ok(Repr,[token(_,terminator)|Rest]), Name, Abstract, Members, Result) :- true |
+    structure_members(Rest, Members, Parsed), structure_node(Parsed, Name, Abstract, Repr, Result).
+otherwise.
+structure_members_start(Parsed, _, _, _, Result) :- true |
+    expected(Parsed, declaration_terminator, Result).
+
+structure_members([token(_,end)|Rest], [], Result) :- true | Result = ok([],Rest).
+structure_members([token(At,let),token(_,id(Codes)),token(_,symbol(61))|Rest], Members, Result) :- true |
+    name(Codes, Name), select_member(Name, Members, Selected),
+    structure_definition(Selected, Name, At, Rest, Result).
+structure_members([token(_,local),token(_,id(Codes)),token(_,symbol(61))|Rest], Members, Result) :- true |
+    name(Codes, Name), expression(Rest, 0, Parsed),
+    structure_definition_end(Parsed, private(Name), Members, Result).
+structure_members([token(_,datatype)|Rest], Members, Result) :- true |
+    datatype_name(Rest, Parsed), structure_type_end(Parsed, Members, Result).
+structure_members([token(_,exception)|Rest], Members, Result) :- true |
+    declared_constructor(Rest, exception_fields, Parsed), structure_type_end(Parsed, Members, Result).
+structure_members([token(At,end)|_], [member(Name,_)|_], Result) :- true |
+    Result = error(parse(At,missing_export(Name))).
+otherwise.
+structure_members(Input, _, Result) :- true | expected(ok(none,Input), structure_member, Result).
+
+structure_type_end(ok(Decl,[token(_,terminator)|Rest]), Members, Result) :- true |
+    structure_members(Rest, Members, Tail), cons(private_declaration(Decl), Tail, Result).
+otherwise.
+structure_type_end(Parsed, _, Result) :- true | expected(Parsed, declaration_terminator, Result).
+
+select_member(_, [], Out) :- true | Out = none.
+select_member(Name, [member(Name,T)|Rest], Out) :- true | Out = selected(T,Rest).
+otherwise.
+select_member(Name, [M|Rest], Out) :- true |
+    select_member(Name, Rest, Later), keep_member(Later, M, Out).
+
+keep_member(none, _, Out) :- true | Out = none.
+keep_member(selected(T,Rest), M, Out) :- true | Out = selected(T,[M|Rest]).
+
+structure_definition(none, Name, At, _, Result) :- true |
+    Result = error(parse(At,unexpected_export(Name))).
+structure_definition(selected(T,Rest), Name, _, Input, Result) :- true |
+    expression(Input, 0, Parsed), structure_definition_end(Parsed, export(Name,T), Rest, Result).
+
+structure_definition_end(ok(Expr,[token(_,terminator)|Rest]), Kind, Members, Result) :- true |
+    definition_node(Kind, Expr, Definition),
+    structure_members(Rest, Members, Tail), cons(Definition, Tail, Result).
+otherwise.
+structure_definition_end(Parsed, _, _, Result) :- true |
+    expected(Parsed, declaration_terminator, Result).
+
+definition_node(private(Name), Expr, Definition) :- true | Definition = private(Name,Expr).
+definition_node(export(Name,T), Expr, Definition) :- true | Definition = export(Name,T,Expr).
+
+structure_node(error(E), _, _, _, Result) :- true | Result = error(E).
+structure_node(ok(Exports,Rest), Name, Abstract, Repr, Result) :- true |
+    Result = ok(structure(Name,Abstract,Repr,Exports),Rest).
+
+structure_end(ok(Structure,[token(_,terminator)|Rest]), Rev, Sigs, Structures, Result) :- true |
+    declarations(Rest, Rev, Sigs, [Structure|Structures], Result).
+otherwise.
+structure_end(Parsed, _, _, _, Result) :- true | expected(Parsed, declaration_terminator, Result).

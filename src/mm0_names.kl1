@@ -1,0 +1,107 @@
+% Read the optional MMB Name index for matching public declarations.
+% Each indexed position must agree with the independently framed stream.
+:- module mm0_names.
+
+public_names(Bytes, Out) :- true |
+    mm0_binary:read(Bytes, Header), mm0_binary:statements(Bytes, Frames),
+    mm0_binary:length(Bytes, 0, Size),
+    ready(Header, Frames, Bytes, Size, Out).
+
+ready(error(E), _, _, _, Out) :- true | Out = error(E).
+ready(ok(_), error(E), _, _, Out) :- true | Out = error(E).
+ready(ok(container(header(_,_,_,_,_,_,0),_)), ok(_), _, _, Out) :- true |
+    Out = error(missing_name_index).
+ready(ok(container(header(S,T,H,_,_,_,At),_)), ok(Frames), Bytes, Size, Out) :- At > 0 |
+    mm0_binary:skip(At, Bytes, Input),
+    IndexBytes := Size - At, Count := S + T + H,
+    index(Input, IndexBytes, At, Count, Pointer),
+    extract(Pointer, Bytes, Size, S, T, Frames, Count, Out).
+
+index([A,B,C,D,0,0,0,0|Rest], Available, At, Count, Out) :- true |
+    mm0_binary:word32(A,B,C,D,N),
+    index_size(N, Available, At, Rest, Count, Out).
+otherwise.
+index(_, _, _, _, Out) :- true | Out = error(invalid_mmb_index).
+
+index_size(N, Available, At, Input, Count, Out) :-
+    integer(N), N =< (Available - 8) / 16 |
+    End := At + 8 + N * 16, entries(N, Input, End, Count, none, Out).
+otherwise.
+index_size(_, _, _, _, _, Out) :- true | Out = error(invalid_mmb_index).
+
+entries(0, _, _, _, none, Out) :- true | Out = error(missing_name_index).
+entries(0, _, _, _, some(P), Out) :- true | Out = ok(P).
+entries(N, [78,97,109,101,0,0,0,0,A,B,C,D,0,0,0,0|Rest], End, Count, none, Out) :-
+    N > 0 |
+    mm0_binary:word32(A,B,C,D,P), name_entry(P, N, Rest, End, Count, Out).
+otherwise.
+entries(N, [78,97,109,101|_], _, _, _, Out) :- N > 0 |
+    Out = error(invalid_name_index).
+otherwise.
+entries(N, [_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_|Rest], End, Count, Found, Out) :- N > 0 |
+    Next := N - 1, entries(Next, Rest, End, Count, Found, Out).
+
+name_entry(P, N, Rest, End, Count, Out) :- integer(P), P >= End, P mod 8 =:= 0 |
+    Next := N - 1, entries(Next, Rest, End, Count, some(P), Out).
+otherwise.
+name_entry(_, _, _, _, _, Out) :- true | Out = error(invalid_name_index).
+
+extract(error(E), _, _, _, _, _, _, Out) :- true | Out = error(E).
+extract(ok(P), Bytes, Size, S, T, Frames, Count, Out) :- P =< Size, Count =< (Size - P) / 16 |
+    End := P + Count * 16,
+    mm0_binary:skip(P, Bytes, Input), positions(Count, Input, 0, [], Table),
+    H := S + T, bind_names(Table, Frames, counters(0,S,H), Bytes, End, Size, Out).
+otherwise.
+extract(_, _, _, _, _, _, _, Out) :- true | Out = error(invalid_name_table).
+
+positions(0, _, _, Map, Out) :- true | Out = Map.
+positions(N, [A,B,C,D,E,F,G,H,I,J,K,L,M,P,Q,R|Rest], Index, Map, Out) :- N > 0 |
+    pointer(A,B,C,D,E,F,G,H,At), pointer(I,J,K,L,M,P,Q,R,Name),
+    subst:bind(Index, entry(At,Name), Map, Next),
+    More := Index + 1, Left := N - 1, positions(Left, Rest, More, Next, Out).
+
+pointer(A,B,C,D,0,0,0,0,Out) :- true | mm0_binary:word32(A,B,C,D,Out).
+otherwise.
+pointer(_,_,_,_,_,_,_,_,Out) :- true | Out = overflow.
+
+bind_names(_, [], _, _, _, _, Out) :- true | Out = ok([]).
+bind_names(Table, [statement(At,Tag,_)|Rest], Counters, Bytes, End, Size, Out) :- true |
+    record_index(Tag, Counters, Index, Next, Public),
+    subst:lookup(Index, Table, some(Entry)),
+    lookup_name(Public, Entry, At, Tag, Bytes, End, Size, Name),
+    next_name(Name, Table, Rest, Next, Bytes, End, Size, Out).
+
+record_index(4, counters(S,T,H), I, Next, Public) :- true |
+    N := S + 1, I = S, Next = counters(N,T,H), Public = yes.
+record_index(5, counters(S,T,H), I, Next, Public) :- true |
+    N := T + 1, I = T, Next = counters(S,N,H), Public = yes.
+record_index(13, counters(S,T,H), I, Next, Public) :- true |
+    N := T + 1, I = T, Next = counters(S,N,H), Public = no.
+record_index(Tag, counters(S,T,H), I, Next, Public) :- Tag =:= 2 |
+    N := H + 1, I = H, Next = counters(S,T,N), Public = yes.
+record_index(Tag, counters(S,T,H), I, Next, Public) :- Tag =:= 6 |
+    N := H + 1, I = H, Next = counters(S,T,N), Public = yes.
+record_index(14, counters(S,T,H), I, Next, Public) :- true |
+    N := H + 1, I = H, Next = counters(S,T,N), Public = no.
+
+lookup_name(no, _, _, _, _, _, _, Out) :- true | Out = skip.
+lookup_name(yes, entry(Pos,P), Pos, Tag, Bytes, End, Size, Out) :-
+    integer(P), P >= End, P < Size |
+    mm0_binary:skip(P, Bytes, Input), name(Input, [], Read), named(Read, Tag, Pos, Out).
+otherwise.
+lookup_name(yes, _, Pos, _, _, _, _, Out) :- true | Out = error(at(Pos,invalid_public_name_record)).
+
+name([0|_], [X|Xs], Out) :- true |
+    mm0_binary:reverse([X|Xs], [], Name), Out = ok(Name).
+name([C|Rest], Acc, Out) :- C >= 33, C =< 126 |
+    name(Rest, [C|Acc], Out).
+otherwise.
+name(_, _, Out) :- true | Out = error(invalid_public_name).
+
+named(error(E), _, At, Out) :- true | Out = error(at(At,E)).
+named(ok(Name), Tag, At, Out) :- true | Out = include(named(Tag,Name,At)).
+
+next_name(error(E), _, _, _, _, _, _, Out) :- true | Out = error(E).
+next_name(skip, T, R, C, B, E, S, Out) :- true | bind_names(T, R, C, B, E, S, Out).
+next_name(include(Name), T, R, C, B, E, S, Out) :- true |
+    bind_names(T, R, C, B, E, S, Tail), mm0_binary:prepend(Tail, Name, Out).

@@ -1,0 +1,135 @@
+% Match elaborated public declarations against a verified MMB.
+% The public MM0 frontend currently supports the Lean0 first-order syntax.
+:- module mm0_pair.
+
+verify(Spec, Binary, Out) :- true |
+    mm0_db:verify(Binary, Verified), mm0_elaborate:read(Spec, Source),
+    mm0_binary:read(Binary, Layout), mm0_binary:declarations(Binary, Tables),
+    mm0_binary:statements(Binary, Frames), mm0_names:public_names(Binary, Names),
+    prepare(Verified, Source, Layout, Tables, Frames, Names, Binary, Out).
+
+prepare(error(E), _, _, _, _, _, _, Out) :- true | Out = error(E).
+prepare(ok(_), error(E), _, _, _, _, _, Out) :- true | Out = error(E).
+prepare(ok(_), ok(_), _, _, _, error(E), _, Out) :- true | Out = error(E).
+prepare(ok(N), ok(Source), ok(container(header(_,_,_,_,_,Proof,_),_)), ok(Tables), ok(Frames),
+        ok(Names), Binary, Out) :- true |
+    mm0_binary:take(Proof, Binary, Data, _),
+    walk(Frames, Tables, Names, Source, environment(0,[],[]), Data, Checked),
+    verified(Checked, N, Out).
+
+verified(ok, N, Out) :- true | Out = paired(N).
+verified(error(E), _, Out) :- true | Out = error(E).
+
+walk([], tables([],[],[]), [], [], _, _, Out) :- true | Out = ok.
+walk([statement(_,13,_)|Rest], tables(S,[Decl|T],H), Names, Source, Env, Data, Out) :- true |
+    extend(Decl, private, Env, Next), walk(Rest, tables(S,T,H), Names, Source, Next, Data, Out).
+walk([statement(_,14,_)|Rest], tables(S,T,[_|H]), Names, Source, Env, Data, Out) :- true |
+    walk(Rest, tables(S,T,H), Names, Source, Env, Data, Out).
+otherwise.
+walk([statement(At,Tag,_)|Rest], Tables, [named(Tag,Name,At)|Names], [Decl|Source], Env, Data, Out) :- true |
+    match_declaration(Tag, Name, Decl, Tables, Env, Data, Checked),
+    next(Checked, At, Name, Rest, Names, Source, Data, Out).
+otherwise.
+walk(_, _, _, _, _, _, Out) :- true | Out = error(public_declaration_count_mismatch).
+
+next(error(E), At, Name, _, _, _, _, Out) :- true | Out = error(at(At,public_declaration(Name,E))).
+next(ok(Tables,Env), _, _, Rest, Names, Source, Data, Out) :- true |
+    walk(Rest, Tables, Names, Source, Env, Data, Out).
+
+match_declaration(4, Name, sort(Name,Flags), tables([sort(Flags)|S],T,H), Env, _, Out) :- true |
+    Out = ok(tables(S,T,H),Env).
+match_declaration(5, Name, term(Name,Sorts,Ret), tables(S,[term_decl(Args,arg(Ret,free,[]),0,P)|T],H),
+                  Env, _, Out) :- true |
+    args_match(Args, Sorts, Valid), Decl = term_decl(Args,arg(Ret,free,[]),0,P),
+    matched_term(Valid, Decl, Name, tables(S,T,H), Env, Out).
+match_declaration(5, Name, definition(Name,Sorts,Ret,Body), tables(S,[term_decl(Args,arg(Ret,free,[]),1,P)|T],H),
+                  Env, Data, Out) :- true |
+    args_match(Args, Sorts, Valid),
+    definition(Valid, Args, Ret, P, Body, Data, Env, Checked),
+    Decl = term_decl(Args,arg(Ret,free,[]),1,P),
+    matched_definition(Checked, Decl, Name, tables(S,T,H), Env, Out).
+match_declaration(2, Name, rule(axiom,Name,Sorts,Hyps,Conclusion), tables(S,T,[theorem_decl(Args,P)|H]),
+                  Env, Data, Out) :- true |
+    match_rule(Args, Sorts, P, Hyps, Conclusion, tables(S,T,H), Env, Data, Out).
+match_declaration(6, Name, rule(theorem,Name,Sorts,Hyps,Conclusion), tables(S,T,[theorem_decl(Args,P)|H]),
+                  Env, Data, Out) :- true |
+    match_rule(Args, Sorts, P, Hyps, Conclusion, tables(S,T,H), Env, Data, Out).
+otherwise.
+match_declaration(_, _, _, _, _, _, Out) :- true | Out = error(public_header_mismatch).
+
+args_match([], [], Out) :- true | Out = true.
+args_match([arg(S,free,[])|Args], [S|Sorts], Out) :- true | args_match(Args, Sorts, Out).
+otherwise.
+args_match(_, _, Out) :- true | Out = false.
+
+extend(Decl, Name, environment(I,Terms,Names), Out) :- true |
+    subst:bind(I, Decl, Terms, Added), add_name(Name, I, Names, NameTable),
+    Next := I + 1, Out = environment(Next,Added,NameTable).
+add_name(private, _, Names, Out) :- true | Out = Names.
+otherwise.
+add_name(Name, I, Names, Out) :- true | subst:bind(I, Name, Names, Out).
+
+matched_term(false, _, _, _, _, Out) :- true | Out = error(public_argument_mismatch).
+matched_term(true, Decl, Name, Tables, Env, Out) :- true |
+    extend(Decl, Name, Env, Next), Out = ok(Tables,Next).
+
+definition(false, _, _, _, _, _, _, Out) :- true | Out = error(public_argument_mismatch).
+definition(true, Args, Ret, P, Body, Data, environment(_,Terms,Names), Out) :- true |
+    mm0_binary:skip(P, Data, Bytes), mm0_unify:definition(Bytes, Args, Terms, Parsed),
+    definition_result(Parsed, Ret, Body, Names, Out).
+
+definition_result(error(E), _, _, _, Out) :- true | Out = error(E).
+definition_result(ok(typed(Ret,Expr)), Ret, Body, Names, Out) :- true |
+    expression(Expr, Body, Names, Matches), require_match(Matches, definition_body_mismatch, Out).
+otherwise.
+definition_result(_, _, _, _, Out) :- true | Out = error(definition_body_mismatch).
+
+matched_definition(error(E), _, _, _, _, Out) :- true | Out = error(E).
+matched_definition(ok, Decl, Name, Tables, Env, Out) :- true |
+    matched_term(true, Decl, Name, Tables, Env, Out).
+
+match_rule(Args, Sorts, P, Hyps, Conclusion, Tables, Env, Data, Out) :- true |
+    args_match(Args, Sorts, Valid), rule(Valid, Args, P, Hyps, Conclusion, Tables, Env, Data, Out).
+
+rule(false, _, _, _, _, _, _, _, Out) :- true | Out = error(public_argument_mismatch).
+rule(true, Args, P, Hyps, Conclusion, Tables, Env, Data, Out) :- true |
+    Env = environment(_,Terms,Names),
+    mm0_binary:skip(P, Data, Bytes), mm0_unify:theorem(Bytes, Args, Terms, Parsed),
+    rule_result(Parsed, Hyps, Conclusion, Names, Tables, Env, Out).
+
+rule_result(error(E), _, _, _, _, _, Out) :- true | Out = error(E).
+rule_result(ok(assertion(typed(_,Result),Expected),_), Hyps, Conclusion, Names, Tables, Env, Out) :- true |
+    expression(Result, Conclusion, Names, C), hypotheses(Expected, Hyps, Names, H),
+    rule_matches(C, H, Tables, Env, Out).
+
+rule_matches(false, _, _, _, Out) :- true | Out = error(conclusion_mismatch).
+rule_matches(true, false, _, _, Out) :- true | Out = error(hypotheses_mismatch).
+rule_matches(true, true, Tables, Env, Out) :- true | Out = ok(Tables,Env).
+
+hypotheses([], [], _, Out) :- true | Out = true.
+hypotheses([typed(_,B)|Bs], [S|Ss], Names, Out) :- true |
+    expression(B, S, Names, One), hypotheses(Bs, Ss, Names, Rest), both(One, Rest, Out).
+otherwise.
+hypotheses(_, _, _, Out) :- true | Out = false.
+
+expression(var(I), var(I), _, Out) :- true | Out = true.
+expression(term(I,Args), term(Name,Expected), Names, Out) :- true |
+    subst:lookup(I, Names, Found), named_expression(Found, Name, Args, Expected, Names, Out).
+otherwise.
+expression(_, _, _, Out) :- true | Out = false.
+
+named_expression(some(Name), Name, Args, Expected, Names, Out) :- true |
+    expressions(Args, Expected, Names, Out).
+otherwise.
+named_expression(_, _, _, _, _, Out) :- true | Out = false.
+
+expressions([], [], _, Out) :- true | Out = true.
+expressions([B|Bs], [S|Ss], Names, Out) :- true |
+    expression(B, S, Names, Head), expressions(Bs, Ss, Names, Tail), both(Head, Tail, Out).
+otherwise.
+expressions(_, _, _, Out) :- true | Out = false.
+
+both(true, B, Out) :- true | Out = B.
+both(false, _, Out) :- true | Out = false.
+require_match(true, _, Out) :- true | Out = ok.
+require_match(false, E, Out) :- true | Out = error(E).

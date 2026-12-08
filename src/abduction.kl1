@@ -1,0 +1,218 @@
+% Finite positive abduction.
+% solve(+Facts,+Rules,+Abducibles,+Denials,+Query,+Budget,-Result)
+% Denials are denial(Body, NVars); Query and Abducibles use f(P,Tuple).
+% The budget counts completed candidate-closure requests. Result is
+% complete(Explanations), incomplete(Explanations), or error(Reason).
+% Each explanation is explanation(Assumptions, Derivation).
+:- module abduction.
+
+solve(Facts, Rules, Open, Denials, Query, Budget, Result) :-
+    integer(Budget), Budget >= 0 |
+    prepare(Facts, Rules, Open, Denials, Query, Input),
+    begin_search(Input, Budget, Result).
+otherwise.
+solve(_, _, _, _, _, _, Result) :- true | Result = error(invalid_budget).
+
+prepare(Facts, Rules, Open, Denials, Query, Input) :- true |
+    datalog:validate_program(positive, [Query|Facts], Rules, ProgramOK),
+    datalog:valid_facts(Open, OpenOK),
+    prepare_open(ProgramOK, OpenOK, Facts, Rules, Open, Denials, Query, Input).
+
+prepare_open(ok, ok, Facts, Rules, Open, Denials, Query, Input) :- true |
+    open_heads(Rules, Open, HeadsOK),
+    validate_denials(Denials, DenialsOK),
+    prepare_denials(HeadsOK, DenialsOK, Facts, Rules, Open, Denials, Query, Input).
+prepare_open(error(E), _, _, _, _, _, _, Input) :- true | Input = error(E).
+prepare_open(ok, error(E), _, _, _, _, _, Input) :- true | Input = error(E).
+
+prepare_denials(true, true, Facts, Rules, Open, Denials, Query, Input) :- true |
+    datalog:sort_facts(Open, Sorted), unique(Sorted, Choices),
+    Input = ready(Choices, problem(Facts,Rules,Denials,Query)).
+prepare_denials(false, _, _, _, _, _, _, Input) :- true |
+    Input = error(abducible_defined_by_rule).
+prepare_denials(true, false, _, _, _, _, _, Input) :- true |
+    Input = error(invalid_denials).
+
+unique([], Out) :- true | Out = [].
+unique([X|Xs], Out) :- true | Out = [X|Rest], skip_duplicates(Xs, X, Rest).
+
+skip_duplicates([X|Xs], X, Out) :- true | skip_duplicates(Xs, X, Out).
+otherwise.
+skip_duplicates(Xs, _, Out) :- true | unique(Xs, Out).
+
+open_heads([], _, OK) :- true | OK = true.
+open_heads([rule(H,_,_,_,_)|Rules], Open, OK) :- true |
+    datalog:signature(H, Sig), signature_present(Open, Sig, Present),
+    heads_next(Present, Rules, Open, OK).
+
+heads_next(true, _, _, OK) :- true | OK = false.
+heads_next(false, Rules, Open, OK) :- true | open_heads(Rules, Open, OK).
+
+signature_present([], _, Found) :- true | Found = false.
+signature_present([f(P,Args)|Fs], Sig, Found) :- true |
+    datalog:signature(s(P,Args), Candidate),
+    signature_next(Sig, Candidate, Fs, Found).
+
+signature_next(Sig, Sig, _, Found) :- true | Found = true.
+otherwise.
+signature_next(Sig, _, Fs, Found) :- true | signature_present(Fs, Sig, Found).
+
+validate_denials([], OK) :- true | OK = true.
+validate_denials([denial(Body,NV)|Rest], OK) :- integer(NV), NV >= 0 |
+    datalog:valid_body(Body, NV, [], _, Valid), validate_next(Valid, Rest, OK).
+otherwise.
+validate_denials(_, OK) :- true | OK = false.
+
+validate_next(true, Rest, OK) :- true | validate_denials(Rest, OK).
+validate_next(false, _, OK) :- true | OK = false.
+
+begin_search(error(E), _, Result) :- true | Result = error(E).
+begin_search(ready(Choices,Problem), Budget, Result) :- true |
+    datalog:count(Choices, 0, Size),
+    sizes(0, Size, Choices, Problem, searching(Budget,[],[]), Final),
+    finish_search(Final, Result).
+
+sizes(K, Size, _, _, State, Out) :- K > Size | Out = State.
+sizes(K, Size, Choices, Problem, State, Out) :- K =< Size |
+    choose(K, Size, Choices, [], Problem, State, Next),
+    next_size(Next, K, Size, Choices, Problem, Out).
+
+next_size(stopped(Found), _, _, _, _, Out) :- true | Out = stopped(Found).
+next_size(searching(Budget,Found,Bans), K, Size, Choices, Problem, Out) :- true |
+    Next := K + 1,
+    sizes(Next, Size, Choices, Problem, searching(Budget,Found,Bans), Out).
+
+choose(_, _, _, _, _, stopped(Found), Out) :- true | Out = stopped(Found).
+choose(K, Available, _, _, _, searching(Budget,Found,Bans), Out) :- K > Available |
+    Out = searching(Budget,Found,Bans).
+choose(K, Available, Choices, Picked, Problem, searching(Budget,Found,Bans), Out) :-
+    K =< Available |
+    pruned(Bans, Picked, Pruned),
+    choose_next(Pruned, K, Available, Choices, Picked, Problem,
+                searching(Budget,Found,Bans), Out).
+
+choose_next(true, _, _, _, _, _, State, Out) :- true | Out = State.
+choose_next(false, 0, _, _, Picked, Problem, State, Out) :- true |
+    reverse(Picked, [], Candidate), assess(Candidate, Problem, State, Out).
+choose_next(false, K, Available, [Fact|Rest], Picked, Problem, State, Out) :- K > 0 |
+    Needed := K - 1, Remaining := Available - 1,
+    choose(Needed, Remaining, Rest, [Fact|Picked], Problem, State, Next),
+    choose(K, Remaining, Rest, Picked, Problem, Next, Out).
+
+pruned([], _, Pruned) :- true | Pruned = false.
+pruned([Ban|Bans], Picked, Pruned) :- true |
+    subset(Ban, Picked, Included), prune_next(Included, Bans, Picked, Pruned).
+
+prune_next(true, _, _, Pruned) :- true | Pruned = true.
+prune_next(false, Bans, Picked, Pruned) :- true | pruned(Bans, Picked, Pruned).
+
+subset([], _, Found) :- true | Found = true.
+subset([F|Fs], Set, Found) :- true |
+    datalog:memb(Set, F, Has), subset_next(Has, Fs, Set, Found).
+
+subset_next(false, _, _, Found) :- true | Found = false.
+subset_next(true, Fs, Set, Found) :- true | subset(Fs, Set, Found).
+
+assess(_, _, searching(0,Found,_), Out) :- true | Out = stopped(Found).
+assess(Candidate, Problem, searching(Budget,Found,Bans), Out) :- Budget > 0 |
+    test_candidate(Candidate, Problem, Verdict), Remaining := Budget - 1,
+    assess_result(Verdict, Candidate, Problem, Remaining, Found, Bans, Out).
+
+test_candidate(Candidate, problem(Facts,Rules,Denials,f(P,Args)), Verdict) :- true |
+    append(Candidate, Facts, Seed),
+    datalog:evaluate_positive(Seed, Rules, Evaluation),
+    check_model(Evaluation, Denials, P, Args, Verdict).
+
+check_model(ok(Model), Denials, P, Args, Verdict) :- true |
+    violates(Denials, Model, Rejected), candidate_query(Rejected, Model, P, Args, Verdict).
+
+violates([], _, Rejected) :- true | Rejected = false.
+violates([denial(Body,_)|Rest], Model, Rejected) :- true |
+    datalog:conjunction(Model, Body, Found),
+    denial_next(Found, Rest, Model, Rejected).
+
+denial_next(true, _, _, Rejected) :- true | Rejected = true.
+denial_next(false, Rest, Model, Rejected) :- true | violates(Rest, Model, Rejected).
+
+candidate_query(true, _, _, _, Verdict) :- true | Verdict = inconsistent.
+candidate_query(false, Model, P, Args, Verdict) :- true |
+    datalog:has_fact(Model, P, Args, Entailed), entailed(Entailed, Verdict).
+
+entailed(true, Verdict) :- true | Verdict = explains.
+entailed(false, Verdict) :- true | Verdict = absent.
+
+assess_result(inconsistent, Candidate, _, Budget, Found, Bans, Out) :- true |
+    Out = searching(Budget,Found,[Candidate|Bans]).
+assess_result(absent, _, _, Budget, Found, Bans, Out) :- true |
+    Out = searching(Budget,Found,Bans).
+assess_result(explains, Candidate, Problem, Budget, Found, Bans, Out) :- true |
+    Problem = problem(Facts,Rules,_,_), append(Candidate, Facts, Seed),
+    datalog:trace_positive(Seed, Rules, Result),
+    explanation(Result, Candidate, Cert),
+    Out = searching(Budget,[Cert|Found],[Candidate|Bans]).
+
+explanation(ok(Trace), Candidate, Cert) :- true | Cert = explanation(Candidate,Trace).
+
+finish_search(stopped(Found), Result) :- true |
+    reverse(Found, [], Ordered), Result = incomplete(Ordered).
+finish_search(searching(_,Found,_), Result) :- true |
+    reverse(Found, [], Ordered), Result = complete(Ordered).
+
+% Replay the derivation, check denials against the completed model, and check
+% each one-assumption deletion. Positive entailment makes these deletions
+% sufficient for subset minimality.
+check(Facts, Rules, Open, Denials, Query, Cert, Verdict) :- true |
+    prepare(Facts, Rules, Open, Denials, Query, Input),
+    check_prepared(Input, Cert, Verdict).
+
+check_prepared(error(E), _, Verdict) :- true | Verdict = reject(E).
+check_prepared(ready(Open,Problem), explanation(Assumptions,Trace), Verdict) :- true |
+    datalog:valid_facts(Assumptions, Valid),
+    check_assumptions(Valid, Open, Assumptions, Trace, Problem, Verdict).
+otherwise.
+check_prepared(_, _, Verdict) :- true | Verdict = reject(malformed_explanation).
+
+check_assumptions(error(E), _, _, _, _, Verdict) :- true | Verdict = reject(E).
+check_assumptions(ok, Open, Assumptions, Trace, Problem, Verdict) :- true |
+    subset(Assumptions, Open, Subset), distinct(Assumptions, [], Unique),
+    check_membership(Subset, Unique, Assumptions, Trace, Problem, Verdict).
+
+distinct([], _, OK) :- true | OK = true.
+distinct([A|As], Seen, OK) :- true |
+    datalog:memb(Seen, A, Duplicate), distinct_next(Duplicate, A, As, Seen, OK).
+
+distinct_next(true, _, _, _, OK) :- true | OK = false.
+distinct_next(false, A, As, Seen, OK) :- true | distinct(As, [A|Seen], OK).
+
+check_membership(true, true, Assumptions, Trace, Problem, Verdict) :- true |
+    Problem = problem(Facts,Rules,_,Query),
+    append(Assumptions, Facts, Seed),
+    datalog_replay:check(Seed, Rules, Trace, Query, Proof),
+    check_proof(Proof, Assumptions, Problem, Verdict).
+otherwise.
+check_membership(_, _, _, _, _, Verdict) :- true | Verdict = reject(invalid_assumptions).
+
+check_proof(reject(E), _, _, Verdict) :- true | Verdict = reject(E).
+check_proof(accept, Assumptions, Problem, Verdict) :- true |
+    test_candidate(Assumptions, Problem, Valid), check_minimal(Valid, Assumptions, Problem, Verdict).
+
+check_minimal(explains, Assumptions, Problem, Verdict) :- true |
+    deletions(Assumptions, [], Problem, Verdict).
+otherwise.
+check_minimal(_, _, _, Verdict) :- true | Verdict = reject(invalid_explanation).
+
+deletions([], _, _, Verdict) :- true | Verdict = accept.
+deletions([A|As], Prefix, Problem, Verdict) :- true |
+    append(Prefix, As, Smaller), test_candidate(Smaller, Problem, Status),
+    deletion_next(Status, A, As, Prefix, Problem, Verdict).
+
+deletion_next(explains, _, _, _, _, Verdict) :- true | Verdict = reject(nonminimal).
+otherwise.
+deletion_next(_, A, As, Prefix, Problem, Verdict) :- true |
+    deletions(As, [A|Prefix], Problem, Verdict).
+
+append([], Tail, Out) :- true | Out = Tail.
+append([X|Xs], Tail, Out) :- true | Out = [X|Rest], append(Xs, Tail, Rest).
+
+reverse([], Acc, Out) :- true | Out = Acc.
+reverse([X|Xs], Acc, Out) :- true | reverse(Xs, [X|Acc], Out).

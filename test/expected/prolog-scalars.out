@@ -1,0 +1,33 @@
+X = string
+X = default
+no more (2 solutions)
+X = float
+X = default
+no more (2 solutions)
+X = integer
+X = default
+no more (2 solutions)
+X = default
+no more (1 solutions)
+X = "quoted \"text\""
+no more (1 solutions)
+X = 1.25
+no more (1 solutions)
+no more (0 solutions)
+yes
+no more (1 solutions)
+yes
+no more (1 solutions)
+no more (0 solutions)
+X = 6.0
+no more (1 solutions)
+X = 1.5
+no more (1 solutions)
+X = -0.75
+no more (1 solutions)
+error: arithmetic
+yes
+no more (1 solutions)
+error: arithmetic
+X = default
+no more (1 solutions)

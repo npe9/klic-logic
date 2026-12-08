@@ -1,0 +1,164 @@
+% Tokenizer and statement reader for a single Metamath source stream.
+% Symbols and labels are ASCII byte lists, so neither atom interning nor
+% host string operations are needed. File inclusion is a frontend concern.
+:- module metamath_source.
+
+read(Bytes, Result) :- true |
+    tokens(Bytes, 0, Stream, Status), parse_tokens(Status, Stream, Result).
+
+tokens([], _, Stream, Status) :- true | Stream = [], Status = ok.
+tokens([C|Rest], At, Stream, Status) :- C =:= 32 |
+    Next := At + 1, tokens(Rest, Next, Stream, Status).
+tokens([C|Rest], At, Stream, Status) :- C >= 9, C =< 13 |
+    Next := At + 1, tokens(Rest, Next, Stream, Status).
+tokens([C|Rest], At, Stream, Status) :- C >= 33, C =< 126 |
+    Next := At + 1, word(Rest, Next, Tail, Remaining, End),
+    token([C|Tail], At, Stream, Status, Remaining, End).
+otherwise.
+tokens([C|_], At, _, Status) :- true | Status = error(source(At,invalid_byte(C))).
+
+word([C|Rest], At, Codes, Remaining, End) :- C >= 33, C =< 126 |
+    Codes = [C|Tail], Next := At + 1, word(Rest, Next, Tail, Remaining, End).
+otherwise.
+word(Rest, At, Codes, Remaining, End) :- true | Codes = [], Remaining = Rest, End = At.
+
+token([36,40], At, Stream, Status, Remaining, End) :- true |
+    comment(Remaining, End, At, Stream, Status).
+otherwise.
+token(Codes, At, Stream, Status, Remaining, End) :- true |
+    classify(Codes, Kind), emit_token(Kind, At, Stream, Status, Remaining, End).
+
+classify([36,C], Kind) :- true | Kind = keyword(C).
+otherwise.
+classify(Codes, Kind) :- true | math_symbol(Codes, Codes, Kind).
+
+math_symbol([], Codes, Kind) :- true | Kind = symbol(Codes).
+math_symbol([36|_], _, Kind) :- true | Kind = invalid.
+otherwise.
+math_symbol([_|Rest], Codes, Kind) :- true | math_symbol(Rest, Codes, Kind).
+
+emit_token(invalid, At, _, Status, _, _) :- true | Status = error(source(At,invalid_token)).
+otherwise.
+emit_token(Kind, At, Stream, Status, Remaining, End) :- true |
+    Stream = [token(At,Kind)|Rest], tokens(Remaining, End, Rest, Status).
+
+comment([], _, Start, _, Status) :- true | Status = error(source(Start,unclosed_comment)).
+comment([C|Rest], At, Start, Stream, Status) :- C =:= 32 |
+    Next := At + 1, comment(Rest, Next, Start, Stream, Status).
+comment([C|Rest], At, Start, Stream, Status) :- C >= 9, C =< 13 |
+    Next := At + 1, comment(Rest, Next, Start, Stream, Status).
+comment([C|Rest], At, Start, Stream, Status) :- C >= 33, C =< 126 |
+    Next := At + 1, word(Rest, Next, Tail, Remaining, End),
+    comment_word([C|Tail], Remaining, End, At, Start, Stream, Status).
+otherwise.
+comment([C|_], At, _, _, Status) :- true | Status = error(source(At,invalid_byte(C))).
+
+comment_word([36,41], Rest, End, _, _, Stream, Status) :- true | tokens(Rest, End, Stream, Status).
+otherwise.
+comment_word(Codes, Rest, End, At, Start, Stream, Status) :- true |
+    comment_delimiter(Codes, Invalid), comment_rest(Invalid, Rest, End, At, Start, Stream, Status).
+
+comment_delimiter([], Invalid) :- true | Invalid = false.
+comment_delimiter([36,40|_], Invalid) :- true | Invalid = true.
+comment_delimiter([36,41|_], Invalid) :- true | Invalid = true.
+otherwise.
+comment_delimiter([_|Rest], Invalid) :- true | comment_delimiter(Rest, Invalid).
+
+comment_rest(true, _, _, At, _, _, Status) :- true |
+    Status = error(source(At,invalid_comment_delimiter)).
+comment_rest(false, Rest, End, _, Start, Stream, Status) :- true |
+    comment(Rest, End, Start, Stream, Status).
+
+parse_tokens(error(E), _, Result) :- true | Result = error(E).
+parse_tokens(ok, Tokens, Result) :- true |
+    statements(Tokens, Statements, Status), parsed(Status, Statements, Result).
+
+parsed(error(E), _, Result) :- true | Result = error(E).
+parsed(ok, Statements, Result) :- true | Result = ok(Statements).
+
+statements([], Out, Status) :- true | Out = [], Status = ok.
+statements([token(At,keyword(123))|Rest], Out, Status) :- true |
+    Out = [at(At,open)|More], statements(Rest, More, Status).
+statements([token(At,keyword(125))|Rest], Out, Status) :- true |
+    Out = [at(At,close)|More], statements(Rest, More, Status).
+statements([token(At,keyword(91))|Rest], Out, Status) :- true |
+    inclusion(Rest, At, Out, Status).
+otherwise.
+
+statements([token(At,keyword(K))|Rest], Out, Status) :- true |
+    unlabeled(K, Kind), read_unlabeled(Kind, Rest, At, Out, Status).
+statements([token(At,symbol(Label)),token(_,keyword(K))|Rest], Out, Status) :- true |
+    label(Label, Valid), labeled(K, Kind), read_labeled(Valid, Kind, Rest, At, Label, Out, Status).
+otherwise.
+statements([token(At,_)|_], _, Status) :- true | Status = error(source(At,expected_statement)).
+
+inclusion([token(_,symbol(Name)),token(_,keyword(93))|Rest], At, Out, Status) :- true |
+    Out = [at(At,include(Name))|More], statements(Rest, More, Status).
+otherwise.
+inclusion(_, At, _, Status) :- true | Status = error(source(At,invalid_include)).
+
+unlabeled(99, Kind) :- true | Kind = constants.
+unlabeled(118, Kind) :- true | Kind = variables.
+unlabeled(100, Kind) :- true | Kind = disjoint.
+otherwise.
+unlabeled(_, Kind) :- true | Kind = invalid.
+
+labeled(102, Kind) :- true | Kind = floating.
+labeled(101, Kind) :- true | Kind = essential.
+labeled(97, Kind) :- true | Kind = axiom.
+labeled(112, Kind) :- true | Kind = theorem.
+otherwise.
+labeled(_, Kind) :- true | Kind = invalid.
+
+% Labels are nonempty sequences of letters, digits, underscores, hyphens
+% and periods. Tokenization already guarantees nonempty words.
+label([], Valid) :- true | Valid = true.
+label([C|Rest], Valid) :- C >= 65, C =< 90 | label(Rest, Valid).
+label([C|Rest], Valid) :- C >= 97, C =< 122 | label(Rest, Valid).
+label([C|Rest], Valid) :- C >= 48, C =< 57 | label(Rest, Valid).
+label([45|Rest], Valid) :- true | label(Rest, Valid).
+label([46|Rest], Valid) :- true | label(Rest, Valid).
+label([95|Rest], Valid) :- true | label(Rest, Valid).
+otherwise.
+label(_, Valid) :- true | Valid = false.
+
+read_unlabeled(invalid, _, At, _, Status) :- true |
+    Status = error(source(At,expected_unlabeled_statement)).
+otherwise.
+read_unlabeled(Kind, Tokens, At, Out, Status) :- true |
+    symbols(Tokens, 46, At, Parsed), emit_unlabeled(Parsed, Kind, At, Out, Status).
+
+emit_unlabeled(error(E), _, _, _, Status) :- true | Status = error(E).
+emit_unlabeled(ok(Syms,Rest), Kind, At, Out, Status) :- true |
+    Out = [at(At,unlabeled(Kind,Syms))|More], statements(Rest, More, Status).
+
+read_labeled(false, _, _, At, Name, _, Status) :- true | Status = error(source(At,invalid_label(Name))).
+read_labeled(true, invalid, _, At, _, _, Status) :- true |
+    Status = error(source(At,expected_labeled_statement)).
+read_labeled(true, theorem, Tokens, At, Name, Out, Status) :- true |
+    symbols(Tokens, 61, At, Parsed), theorem_body(Parsed, Name, At, Out, Status).
+otherwise.
+read_labeled(true, Kind, Tokens, At, Name, Out, Status) :- true |
+    symbols(Tokens, 46, At, Parsed), emit_labeled(Parsed, Kind, Name, At, Out, Status).
+
+emit_labeled(error(E), _, _, _, _, Status) :- true | Status = error(E).
+emit_labeled(ok(Syms,Rest), Kind, Name, At, Out, Status) :- true |
+    Out = [at(At,labeled(Kind,Name,Syms))|More], statements(Rest, More, Status).
+
+theorem_body(error(E), _, _, _, Status) :- true | Status = error(E).
+theorem_body(ok(Expr,Tokens), Name, At, Out, Status) :- true |
+    symbols(Tokens, 46, At, Parsed), emit_theorem(Parsed, Name, Expr, At, Out, Status).
+
+emit_theorem(error(E), _, _, _, _, Status) :- true | Status = error(E).
+emit_theorem(ok(Proof,Rest), Name, Expr, At, Out, Status) :- true |
+    Out = [at(At,theorem(Name,Expr,Proof))|More], statements(Rest, More, Status).
+
+symbols([token(_,keyword(End))|Rest], End, _, Parsed) :- true | Parsed = ok([],Rest).
+symbols([token(_,symbol(Sym))|Rest], End, Start, Parsed) :- true |
+    symbols(Rest, End, Start, Tail), prepend_symbol(Tail, Sym, Parsed).
+otherwise.
+symbols([token(At,_)|_], _, _, Parsed) :- true | Parsed = error(source(At,unexpected_keyword)).
+symbols([], _, Start, Parsed) :- true | Parsed = error(source(Start,unterminated_statement)).
+
+prepend_symbol(error(E), _, Parsed) :- true | Parsed = error(E).
+prepend_symbol(ok(Syms,Rest), Sym, Parsed) :- true | Parsed = ok([Sym|Syms],Rest).

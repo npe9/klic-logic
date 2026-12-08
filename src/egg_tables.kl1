@@ -1,0 +1,270 @@
+% Functional relations over primitive values a(Atom), i(Integer), and e-class
+% references s(class,[i(ID)]). The state holds a canonical Datalog snapshot.
+% Writes may merge e-classes. Rebuild alternates functional and e-node
+% congruence until neither can force another union.
+:- module egg_tables.
+
+% Declarations are table(Name, KeyArity, union | min | max | old).
+% Output predicates are unique by name. Operations return ok(State) or
+% error(Reason); callers retain the previous immutable state on error.
+new(Declarations, Result) :- true |
+    check_schema(Declarations, [], OK), new_checked(OK, Declarations, Result).
+
+new_checked(true, Schema, Result) :- true |
+    egraph:new(Graph), Result = ok(tables(Schema,Graph,[],[])).
+new_checked(false, _, Result) :- true | Result = error(invalid_schema).
+
+check_schema([], _, OK) :- true | OK = true.
+check_schema([table(P,N,M)|Rest], Seen, OK) :- atom(P), integer(N), N >= 0 |
+    merge_policy(M, Supported), datalog:memb(Seen, P, Duplicate),
+    schema_next(Supported, Duplicate, P, Rest, Seen, OK).
+otherwise.
+check_schema(_, _, OK) :- true | OK = false.
+
+merge_policy(union, OK) :- true | OK = true.
+merge_policy(min, OK) :- true | OK = true.
+merge_policy(max, OK) :- true | OK = true.
+merge_policy(old, OK) :- true | OK = true.
+otherwise.
+merge_policy(_, OK) :- true | OK = false.
+
+schema_next(true, false, P, Rest, Seen, OK) :- true |
+    check_schema(Rest, [P|Seen], OK).
+otherwise.
+schema_next(_, _, _, _, _, OK) :- true | OK = false.
+
+add_term(Term, tables(Schema,Graph,Rows,Model), Out, Class) :- true |
+    egraph:add_term(Term, Graph, Next, ID),
+    Out = tables(Schema,Next,Rows,Model), Class = s(class,[i(ID)]).
+
+union(A, B, tables(Schema,Graph,Rows,_), Result) :- true |
+    class_id(A, Graph, X), class_id(B, Graph, Y),
+    union_checked(X, Y, Schema, Graph, Rows, Result).
+
+union_checked(some(X), some(Y), Schema, Graph, Rows, Result) :- true |
+    egraph:union(X, Y, Graph, Joined), rebuild(Schema, Joined, Rows, Result).
+otherwise.
+union_checked(_, _, _, _, _, Result) :- true | Result = error(invalid_class).
+
+class_id(s(class,[i(ID)]), eg(N,_,_,_), Ref) :- integer(ID), ID >= 0, ID < N |
+    Ref = some(ID).
+otherwise.
+class_id(_, _, Ref) :- true | Ref = none.
+
+% A successful set merges with an existing row for the key. The old
+% policy retains the first insertion, including on a later key collision.
+set(P, Key, Value, tables(Schema,Graph,Rows,_), Result) :- true |
+    declaration(Schema, P, Decl),
+    check_write(Decl, Key, Value, Graph, Valid),
+    write_checked(Valid, P, Key, Value, Schema, Graph, Rows, Result).
+
+declaration([], _, Decl) :- true | Decl = none.
+declaration([table(P,N,M)|_], P, Decl) :- true | Decl = some(table(N,M)).
+otherwise.
+declaration([_|Rest], P, Decl) :- true | declaration(Rest, P, Decl).
+
+check_write(none, _, _, _, Status) :- true | Status = error(unknown_table).
+check_write(some(table(N,M)), Key, Value, Graph, Status) :- true |
+    key_valid(Key, N, Graph, KeyOK), value_valid(M, Value, Graph, ValueOK),
+    write_status(KeyOK, ValueOK, Status).
+
+write_status(true, true, Status) :- true | Status = ok.
+write_status(false, _, Status) :- true | Status = error(invalid_key).
+write_status(true, false, Status) :- true | Status = error(invalid_value).
+
+key_valid([], 0, _, OK) :- true | OK = true.
+key_valid([K|Ks], N, Graph, OK) :- N > 0 |
+    scalar_valid(K, Graph, Valid), Left := N - 1,
+    key_next(Valid, Ks, Left, Graph, OK).
+otherwise.
+key_valid(_, _, _, OK) :- true | OK = false.
+
+key_next(true, Ks, Left, Graph, OK) :- true | key_valid(Ks, Left, Graph, OK).
+key_next(false, _, _, _, OK) :- true | OK = false.
+
+value_valid(union, Value, Graph, OK) :- true |
+    class_id(Value, Graph, Ref), valid_ref(Ref, OK).
+value_valid(old, Value, Graph, OK) :- true | scalar_valid(Value, Graph, OK).
+value_valid(min, i(N), _, OK) :- integer(N) | OK = true.
+value_valid(max, i(N), _, OK) :- integer(N) | OK = true.
+otherwise.
+value_valid(_, _, _, OK) :- true | OK = false.
+
+scalar_valid(a(A), _, OK) :- atom(A) | OK = true.
+scalar_valid(i(N), _, OK) :- integer(N) | OK = true.
+otherwise.
+scalar_valid(V, Graph, OK) :- true | class_id(V, Graph, Ref), valid_ref(Ref, OK).
+
+valid_ref(some(_), OK) :- true | OK = true.
+valid_ref(none, OK) :- true | OK = false.
+
+write_checked(error(E), _, _, _, _, _, _, Result) :- true | Result = error(E).
+write_checked(ok, P, Key, Value, Schema, Graph, Rows, Result) :- true |
+    datalog:add_specs(Rows, [row(P,Key,Value)], Updated),
+    rebuild(Schema, Graph, Updated, Result).
+
+rebuild(Schema, Graph, Rows, Result) :- true |
+    egraph:rebuild(Graph, Congruent),
+    Congruent = eg(_,UF,_,_),
+    normalize(Rows, Schema, UF, UF1, [], Index, Keys, [], Changed),
+    rebuild_next(Changed, Schema, Congruent, UF1, Keys, Index, Result).
+
+normalize([], _, UF, UF1, Index, Final, Keys, Tail, Changed) :- true |
+    UF1 = UF, Final = Index, Keys = Tail, Changed = no.
+normalize([row(P,K,V)|Rest], Schema, UF, UF1, Index, Final, Keys, Tail, Changed) :- true |
+    canonical_key(K, UF, Key), canonical(V, UF, Value),
+    egraph:hc_lookup2(Index, row_key(P,Key), Prior),
+    merge_row(Prior, P, Key, Value, Schema, UF, UFNext, Index, Next, Keys, More, Merged),
+    normalize(Rest, Schema, UFNext, UF1, Next, Final, More, Tail, Later),
+    egraph:either(Merged, Later, Changed).
+
+merge_row(none, P, Key, V, _, UF, UF1, Index, Next, Keys, More, Changed) :- true |
+    UF1 = UF, Changed = no,
+    Keys = [row_key(P,Key)|More],
+    egraph:hc_insert2(Index, row_key(P,Key), V, Next).
+merge_row(some(Previous), P, Key, V, Schema, UF, UF1, Index, Next, Keys, More, Changed) :-
+    true |
+    Keys = More, declaration(Schema, P, Decl),
+    merge_values(Decl, Previous, V, UF, UF1, Value, Changed),
+    egraph:hc_insert2(Index, row_key(P,Key), Value, Next).
+
+merge_values(some(table(_,old)), Old, _, UF, UF1, V, Changed) :- true |
+    UF1 = UF, V = Old, Changed = no.
+merge_values(some(table(_,min)), i(A), i(B), UF, UF1, V, Changed) :- true |
+    minimum(A, B, V), UF1 = UF, Changed = no.
+merge_values(some(table(_,max)), i(A), i(B), UF, UF1, V, Changed) :- true |
+    datalog:max(A, B, N), V = i(N), UF1 = UF, Changed = no.
+merge_values(some(table(_,union)), s(class,[i(A)]), s(class,[i(B)]),
+             UF, UF1, V, Changed) :- true |
+    egraph:union_ids(A, B, UF, UF1, Changed),
+    canonical(s(class,[i(A)]), UF1, V).
+
+minimum(A, B, V) :- A =< B | V = i(A).
+minimum(A, B, V) :- A > B | V = i(B).
+
+canonical_key([], _, Out) :- true | Out = [].
+canonical_key([X|Xs], UF, Out) :- true |
+    canonical(X, UF, Y), Out = [Y|Tail], canonical_key(Xs, UF, Tail).
+
+canonical(s(class,[i(ID)]), UF, V) :- true |
+    egraph:find(ID, UF, Root), V = s(class,[i(Root)]).
+otherwise.
+canonical(V, _, Out) :- true | Out = V.
+
+rebuild_next(yes, Schema, eg(N,_,HC,Nodes), UF, Keys, Index, Result) :- true |
+    materialize(Keys, Index, Rows, _),
+    rebuild(Schema, eg(N,UF,HC,Nodes), Rows, Result).
+rebuild_next(no, Schema, Graph, _, Keys, Index, Result) :- true |
+    materialize(Keys, Index, Rows, Facts),
+    datalog:add_facts(Facts, [], Model, _),
+    Result = ok(tables(Schema,Graph,Rows,Model)).
+
+materialize([], _, Rows, Facts) :- true | Rows = [], Facts = [].
+materialize([row_key(P,K)|Keys], Index, Rows, Facts) :- true |
+    egraph:hc_lookup2(Index, row_key(P,K), some(V)),
+    datalog:append_value(K, V, Tuple),
+    Rows = [row(P,K,V)|More], Facts = [f(P,Tuple)|Tail],
+    materialize(Keys, Index, More, Tail).
+
+% Delete the canonical row by key. E-class unions are permanent and are
+% independent of whether a row that caused the union is still present.
+delete(P, Key, tables(Schema,Graph,Rows,Model), Result) :- true |
+    declaration(Schema, P, Decl),
+    delete_checked(Decl, P, Key, Schema, Graph, Rows, Model, Result).
+
+delete_checked(none, _, _, _, _, _, _, Result) :- true | Result = error(unknown_table).
+delete_checked(some(table(N,_)), P, Key, Schema, Graph, Rows, Model, Result) :- true |
+    key_valid(Key, N, Graph, Valid),
+    delete_valid(Valid, P, Key, Schema, Graph, Rows, Model, Result).
+
+delete_valid(false, _, _, _, _, _, _, Result) :- true | Result = error(invalid_key).
+delete_valid(true, P, Key, Schema, Graph, Rows, Model, Result) :- true |
+    Graph = eg(_,UF,_,_), canonical_key(Key, UF, K),
+    erase_row(Rows, P, K, Rest, Removed),
+    delete_result(Removed, P, Schema, Graph, Rest, Model, Result).
+
+erase_row([], _, _, Out, Removed) :- true | Out = [], Removed = false.
+erase_row([row(P,K,_)|Rest], P, K, Out, Removed) :- true | Out = Rest, Removed = true.
+otherwise.
+erase_row([R|Rs], P, K, Out, Removed) :- true |
+    Out = [R|Tail], erase_row(Rs, P, K, Tail, Removed).
+
+delete_result(false, _, Schema, Graph, Rows, Model, Result) :- true |
+    Result = ok(tables(Schema,Graph,Rows,Model)).
+delete_result(true, P, Schema, Graph, Rows, Model, Result) :- true |
+    publish_relation(P, Rows, Model, Next),
+    Result = ok(tables(Schema,Graph,Rows,Next)).
+
+% Rekeying is unnecessary for deletion. Rebuild just the affected relation's
+% columns and hash set, retaining all unrelated relation indexes.
+publish_relation(P, Rows, Model, Result) :- true |
+    predicate_facts(Rows, P, Facts), omit_relation(Model, P, Others),
+    datalog:add_facts(Facts, Others, Result, _).
+
+predicate_facts([], _, Facts) :- true | Facts = [].
+predicate_facts([row(P,K,V)|Rows], P, Facts) :- true |
+    datalog:append_value(K, V, Tuple), Facts = [f(P,Tuple)|Rest],
+    predicate_facts(Rows, P, Rest).
+otherwise.
+predicate_facts([_|Rows], P, Facts) :- true | predicate_facts(Rows, P, Facts).
+
+omit_relation([], _, Out) :- true | Out = [].
+omit_relation([r(P,_,_,_)|Rest], P, Out) :- true | Out = Rest.
+otherwise.
+omit_relation([R|Rs], P, Out) :- true | Out = [R|Rest], omit_relation(Rs, P, Rest).
+
+% Lookup returns some(Value), none, or a validation error. Keys are accepted
+% in any equivalent e-class form. Relation exposes the canonical snapshot.
+lookup(P, Key, tables(Schema,Graph,_,Model), Result) :- true |
+    declaration(Schema, P, Decl), lookup_checked(Decl, P, Key, Graph, Model, Result).
+
+lookup_checked(none, _, _, _, _, Result) :- true | Result = error(unknown_table).
+lookup_checked(some(table(N,_)), P, Key, Graph, Model, Result) :- true |
+    key_valid(Key, N, Graph, Valid), lookup_valid(Valid, P, Key, Graph, Model, Result).
+
+lookup_valid(false, _, _, _, _, Result) :- true | Result = error(invalid_key).
+lookup_valid(true, P, Key, eg(_,UF,_,_), Model, Result) :- true |
+    canonical_key(Key, UF, K),
+    datalog:find_columns(Model, P, Rows, Columns),
+    datalog:candidates(K, Columns, [], Choice),
+    datalog:ordered_candidates(Choice, Rows, Candidates),
+    lookup_key(Candidates, K, Result).
+
+lookup_key([], _, Result) :- true | Result = none.
+lookup_key([Tuple|Rest], Key, Result) :- true |
+    datalog:grouped_value(Key, Tuple, Row), lookup_next(Row, Rest, Key, Result).
+
+lookup_next(some(V), _, _, Result) :- true | Result = some(V).
+lookup_next(none, Rest, Key, Result) :- true | lookup_key(Rest, Key, Result).
+
+relation(tables(_,_,_,Model), P, Facts) :- true | datalog:relation(Model, P, Facts).
+
+% transition(+Operation,+State,-Result) returns the net view changes after
+% rebuilding. Only the published snapshot participates in the diff.
+transition(set(P,Key,Value), Before, Result) :- true |
+    set(P, Key, Value, Before, After), transition_result(After, Before, Result).
+transition(delete(P,Key), Before, Result) :- true |
+    delete(P, Key, Before, After), transition_result(After, Before, Result).
+transition(union(A,B), Before, Result) :- true |
+    union(A, B, Before, After), transition_result(After, Before, Result).
+
+transition_result(error(E), _, Result) :- true | Result = error(E).
+transition_result(ok(After), Before, Result) :- true |
+    Before = tables(_,_,_,Old), After = tables(_,_,_,New),
+    view_difference(New, Old, Inserted),
+    view_difference(Old, New, Removed),
+    Result = ok(After,delta(Inserted,Removed)).
+
+view_difference(A, B, Delta) :- true |
+    datalog:all_facts(A, Facts),
+    missing_rows(Facts, B, Rows),
+    datalog:sort_facts(Rows, Delta).
+
+missing_rows([], _, Out) :- true | Out = [].
+missing_rows([f(P,Tuple)|Rest], Model, Out) :- true |
+    datalog:has_fact(Model, P, Tuple, Found),
+    delta_row(Found, f(P,Tuple), Out, Tail),
+    missing_rows(Rest, Model, Tail).
+
+delta_row(true, _, Out, Tail) :- true | Out = Tail.
+delta_row(false, F, Out, Tail) :- true | Out = [F|Tail].

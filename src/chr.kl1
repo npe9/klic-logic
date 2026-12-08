@@ -1,0 +1,158 @@
+% Ground CHR. Inputs are finite ground lists and a nonnegative step limit.
+% rule(Kept, Removed, Guard, Body): Guard is true or false. Body is
+% add(Constraints) or fail. At least one head constraint is required.
+% Rules are tried in input order. Each head position tries store entries in
+% increasing ID order, with kept positions before removed positions.
+% run/5 returns quiescent(Store), contradiction(Store), or limit(Store).
+% A store entry is item(ID,Constraint). The trace contains
+% fired(RuleIndex,KeptIDs,RemovedIDs) for each committed transition.
+:- module chr.
+
+run(Initial, Rules, Budget, Result, Trace) :- integer(Budget), Budget >= 0 |
+    proper_list(Initial, InitialOK), validate_rules(Rules, RulesOK),
+    run_checked(InitialOK, RulesOK, Initial, Rules, Budget, Result, Trace).
+otherwise.
+run(_, _, _, Result, Trace) :- true |
+    Result = error(invalid_step_limit), Trace = [].
+
+run_checked(true, true, Initial, Rules, Budget, Result, Trace) :- true |
+    append_new(Initial, 0, Store, [], Next),
+    execute(Store, Rules, [], Next, Budget, Result, Trace).
+run_checked(false, _, _, _, _, Result, Trace) :- true |
+    Result = error(invalid_store), Trace = [].
+run_checked(true, false, _, _, _, Result, Trace) :- true |
+    Result = error(invalid_rules), Trace = [].
+
+validate_rules([], OK) :- true | OK = true.
+validate_rules([rule(K,R,Guard,Body)|Rest], OK) :- true |
+    proper_list(K, Kept), proper_list(R, Removed),
+    nonempty_heads(K, R, HasHead), validate_guard(Guard, G), validate_body(Body, B),
+    validate_next(Kept, Removed, HasHead, G, B, Rest, OK).
+otherwise.
+validate_rules(_, OK) :- true | OK = false.
+
+proper_list([], OK) :- true | OK = true.
+proper_list([_|Rest], OK) :- true | proper_list(Rest, OK).
+otherwise.
+proper_list(_, OK) :- true | OK = false.
+
+nonempty_heads([], [], OK) :- true | OK = false.
+otherwise.
+nonempty_heads(_, _, OK) :- true | OK = true.
+
+validate_guard(true, OK) :- true | OK = true.
+validate_guard(false, OK) :- true | OK = true.
+otherwise.
+validate_guard(_, OK) :- true | OK = false.
+
+validate_body(fail, OK) :- true | OK = true.
+validate_body(add(Values), OK) :- true | proper_list(Values, OK).
+otherwise.
+validate_body(_, OK) :- true | OK = false.
+
+validate_next(true, true, true, true, true, Rest, OK) :- true |
+    validate_rules(Rest, OK).
+otherwise.
+validate_next(_, _, _, _, _, _, OK) :- true | OK = false.
+
+execute(Store, Rules, History, Next, Budget, Result, Trace) :- true |
+    first_rule(Rules, 0, Store, History, Action),
+    transition(Action, Store, Rules, History, Next, Budget, Result, Trace).
+
+first_rule([], _, _, _, Action) :- true | Action = none.
+first_rule([rule(Kept,Removed,true,Body)|Rules], ID, Store, History, Action) :- true |
+    choose_heads(Kept, Removed, Store, [], ID, History, Match),
+    rule_selected(Match, Body, Rules, ID, Store, History, Action).
+first_rule([rule(_,_,false,_)|Rules], ID, Store, History, Action) :- true |
+    Next := ID + 1, first_rule(Rules, Next, Store, History, Action).
+
+rule_selected(no, _, Rules, ID, Store, History, Action) :- true |
+    Next := ID + 1, first_rule(Rules, Next, Store, History, Action).
+rule_selected(yes(K,R), Body, _, ID, _, _, Action) :- true |
+    Action = fire(ID,K,R,Body).
+
+% Each next position sees a fresh scan of the same store. Removed matches
+% use the same exclusion list as kept matches.
+choose_heads(Kept, Removed, Store, Used, ID, History, Match) :- true |
+    match_head(Kept, Store, Store, Used, keep(Removed,ID,History), Match).
+
+match_head([], _, Store, Used, keep(Removed,ID,History), Match) :- true |
+    match_head(Removed, Store, Store, Used, remove(Used,ID,History), Match).
+match_head([], _, _, Used, remove(Kept,ID,History), Match) :- true |
+    reverse_ids(Kept, [], K), removed_ids(Used, Kept, [], R),
+    eligible(R, ID, K, History, Match).
+match_head([_|_], [], _, _, _, Match) :- true | Match = no.
+match_head([Constraint|Rest], [item(Entry,Value)|Tail], Store, Used, Phase, Match) :-
+    compare(Constraint, Value, C), C =:= 0 |
+    member_id(Entry, Used, Present),
+    try_entry(Present, Entry, Constraint, Rest, Tail, Store, Used, Phase, Match).
+otherwise.
+match_head(Head, [_|Tail], Store, Used, Phase, Match) :- true |
+    match_head(Head, Tail, Store, Used, Phase, Match).
+
+try_entry(true, _, C, Rest, Tail, Store, Used, Phase, Match) :- true |
+    match_head([C|Rest], Tail, Store, Used, Phase, Match).
+try_entry(false, Entry, C, Rest, Tail, Store, Used, Phase, Match) :- true |
+    match_head(Rest, Store, Store, [Entry|Used], Phase, Candidate),
+    backtrack(Candidate, C, Rest, Tail, Store, Used, Phase, Match).
+
+backtrack(no, C, Rest, Tail, Store, Used, Phase, Match) :- true |
+    match_head([C|Rest], Tail, Store, Used, Phase, Match).
+backtrack(yes(K,R), _, _, _, _, _, _, Match) :- true | Match = yes(K,R).
+
+eligible([], ID, K, History, Match) :- true |
+    recorded(fired(ID,K,[]), History, Seen), new_propagation(Seen, K, Match).
+eligible([R|Rs], _, K, _, Match) :- true | Match = yes(K,[R|Rs]).
+
+recorded(_, [], Seen) :- true | Seen = false.
+recorded(Event, [Head|_], Seen) :- compare(Event, Head, C), C =:= 0 | Seen = true.
+otherwise.
+recorded(Event, [_|Tail], Seen) :- true | recorded(Event, Tail, Seen).
+
+new_propagation(true, _, Match) :- true | Match = no.
+new_propagation(false, K, Match) :- true | Match = yes(K,[]).
+
+reverse_ids([], Acc, Out) :- true | Out = Acc.
+reverse_ids([ID|IDs], Acc, Out) :- true | reverse_ids(IDs, [ID|Acc], Out).
+
+removed_ids(Used, Kept, Acc, Out) :- compare(Used, Kept, C), C =:= 0 | Out = Acc.
+otherwise.
+removed_ids([ID|IDs], Kept, Acc, Out) :- true |
+    removed_ids(IDs, Kept, [ID|Acc], Out).
+
+member_id(_, [], Found) :- true | Found = false.
+member_id(ID, [ID|_], Found) :- true | Found = true.
+otherwise.
+member_id(ID, [_|Tail], Found) :- true | member_id(ID, Tail, Found).
+
+transition(none, Store, _, _, _, _, Result, Trace) :- true |
+    Result = quiescent(Store), Trace = [].
+transition(fire(_,_,_,_), Store, _, _, _, 0, Result, Trace) :- true |
+    Result = limit(Store), Trace = [].
+transition(fire(ID,K,R,Body), Store, Rules, History, Next, Budget, Result, Trace) :-
+    Budget > 0 |
+    Event = fired(ID,K,R), Trace = [Event|Tail], Remaining := Budget - 1,
+    apply_body(Body, Event, Store, Rules, History, Next, Remaining, Result, Tail).
+
+apply_body(fail, _, Store, _, _, _, _, Result, Trace) :- true |
+    Result = contradiction(Store), Trace = [].
+apply_body(add(Added), Event, Store, Rules, History, Next, Budget, Result, Trace) :- true |
+    Event = fired(_,_,Removed), remember(Removed, Event, History, History1),
+    retain(Store, Removed, Updated, Tail), append_new(Added, Next, Tail, [], Next1),
+    execute(Updated, Rules, History1, Next1, Budget, Result, Trace).
+
+remember([], Event, History, Out) :- true | Out = [Event|History].
+remember([_|_], _, History, Out) :- true | Out = History.
+
+retain([], _, Out, Tail) :- true | Out = Tail.
+retain([item(ID,V)|Store], Removed, Out, Tail) :- true |
+    member_id(ID, Removed, Drop), retain_entry(Drop, item(ID,V), Out, Rest),
+    retain(Store, Removed, Rest, Tail).
+
+retain_entry(true, _, Out, Rest) :- true | Out = Rest.
+retain_entry(false, Entry, Out, Rest) :- true | Out = [Entry|Rest].
+
+append_new([], Next, Store, Tail, Out) :- true | Store = Tail, Out = Next.
+append_new([V|Values], ID, Store, Tail, Out) :- true |
+    Store = [item(ID,V)|Rest], Next := ID + 1,
+    append_new(Values, Next, Rest, Tail, Out).

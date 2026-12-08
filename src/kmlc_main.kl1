@@ -1,0 +1,56 @@
+% stdin: one ground bootstrap AST term, followed by a period.
+% checked(Expr) requires type inference before emission.
+% With source, stdin is a checked ML-like expression.
+% stdout: the generated kml_program module.
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In)),stdout(normal(Out))]),
+    unix:argv(Args), input(Args, In, Out).
+
+input([], In, Out) :- true |
+    In = [on_error(-1),gett(Request)],
+    compile(Request, Out).
+
+input(["source"], In, Out) :- true |
+    read_bytes(In, Bytes),
+    kml_parse:parse_bytes(Bytes, Parsed), compile_source(Parsed, Out).
+otherwise.
+input(_, In, Out) :- true |
+    In = [], fail("usage: kmlc [source]", invalid_arguments, Out).
+
+read_bytes(In, Bytes) :- true |
+    In = [getc(Byte)|Rest], read_byte(Byte, Rest, Bytes).
+
+read_byte(-1, Rest, Bytes) :- true | Rest = [], Bytes = [].
+read_byte(Byte, Rest, Bytes) :- Byte >= 0 |
+    Bytes = [Byte|Tail], read_bytes(Rest, Tail).
+
+compile_source(ok(program(Declarations,[],Expr)), Out) :- true |
+    compile(checked(Declarations,Expr), Out).
+compile_source(ok(program(Declarations,[S|Ss],Expr)), Out) :- true |
+    compile(sealed(Declarations,[S|Ss],Expr), Out).
+compile_source(error(E), Out) :- true | fail("kmlc: source parsing failed: ", E, Out).
+
+compile(checked(Expr), Out) :- true |
+    kml_type:infer(Expr, Type), typed_emit(Type, Expr, Out).
+compile(checked(Declarations,Expr), Out) :- true |
+    kml_type:infer_program(Declarations, Expr, Type), typed_emit(Type, Expr, Out).
+compile(sealed(Declarations,Structures,Client), Out) :- true |
+    kml_type:seal_program(Declarations, Structures, Client, Sealed), emit_sealed(Sealed, Out).
+otherwise.
+compile(Expr, Out) :- true | kml_emit:emit(Expr, Out, [fflush(_)]).
+
+emit_sealed(ok(Expr), Out) :- true | kml_emit:emit(Expr, Out, [fflush(_)]).
+emit_sealed(error(E), Out) :- true | fail("kmlc: opaque ascription failed: ", E, Out).
+
+typed_emit(ok(_), Expr, Out) :- true | kml_emit:emit(Expr, Out, [fflush(_)]).
+typed_emit(error(E), _, Out) :- true | fail("kmlc: type checking failed: ", E, Out).
+
+fail(Message, E, Out) :- true |
+    Out = [],
+    klicio:klicio([stderr(normal(Err))]),
+    term:text(Message, Err, [puttq(E),nl,fflush(Done)]),
+    stop(Done).
+
+stop(Ack) :- wait(Ack) | unix:exit(1).

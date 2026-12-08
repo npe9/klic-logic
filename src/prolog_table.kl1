@@ -1,0 +1,150 @@
+% Positive, function-free tabled predicates for the live Prolog reader.
+% A table caches a completed relational snapshot for a static dependency
+% closure. Any new source clause or declaration invalidates cached models.
+:- module prolog_table.
+
+declare(s('/',[a(P),i(A)]), Tables, Out, Status) :-
+    atom(P), integer(A), A >= 0 |
+    reserved(P, A, Reserved), declare_key(Reserved, P, A, Tables, Out, Status).
+otherwise.
+declare(_, Tables, Out, Status) :- true |
+    Out = Tables, Status = error(invalid_indicator).
+
+declare_key(true, _, _, Tables, Out, Status) :- true |
+    Out = Tables, Status = error(reserved_tabled_predicate).
+declare_key(false, P, A, Tables, Out, Status) :- true |
+    cache_find(Tables, P, A, Found),
+    add_table(Found, P, A, Tables, Out), Status = ok.
+
+add_table(none, P, A, Tables, Out) :- true | Out = [table(P,A,empty)|Tables].
+add_table(some(_), _, _, Tables, Out) :- true | Out = Tables.
+
+invalidate([], Out) :- true | Out = [].
+invalidate([table(P,A,_)|Rest], Out) :- true |
+    Out = [table(P,A,empty)|Tail], invalidate(Rest, Tail).
+
+lookup(P, A, Args, S, DB, Tables, Next, Reply) :- true |
+    cache_find(Tables, P, A, Cache),
+    lookup_cached(Cache, P, A, Args, S, DB, Tables, Next, Reply).
+
+cache_find([], _, _, Found) :- true | Found = none.
+cache_find([table(P,A,Value)|_], P, A, Found) :- true | Found = some(Value).
+otherwise.
+cache_find([_|Rest], P, A, Found) :- true | cache_find(Rest, P, A, Found).
+
+lookup_cached(none, P, A, Args, S, DB, Tables, Next, Reply) :- true |
+    Next = Tables, prolog_db:lookup(P, A, Args, S, DB, Reply).
+lookup_cached(some(empty), P, A, _, _, DB, Tables, Next, Reply) :- true |
+    compile_closure([key(P,A)], [], DB, Compiled),
+    evaluate_table(Compiled, Result),
+    cache_replace(Tables, P, A, Result, Next),
+    table_snapshot(Result, P, A, Reply).
+lookup_cached(some(ok(Model)), P, A, _, _, _, Tables, Next, Reply) :- true |
+    Next = Tables, table_snapshot(ok(Model), P, A, Reply).
+lookup_cached(some(error(E)), _, _, _, _, _, Tables, Next, Reply) :- true |
+    Next = Tables, Reply = error(E).
+
+cache_replace([table(P,A,_)|Rest], P, A, Result, Next) :- true |
+    Next = [table(P,A,Result)|Rest].
+otherwise.
+cache_replace([X|Xs], P, A, Result, Next) :- true |
+    Next = [X|Tail], cache_replace(Xs, P, A, Result, Tail).
+
+evaluate_table(error(E), Result) :- true | Result = error(E).
+evaluate_table(ok(Rules), Result) :- true |
+    datalog:evaluate_positive([], Rules, Checked),
+    checked_table(Checked, Result).
+
+checked_table(ok(Model), Result) :- true | Result = ok(Model).
+checked_table(error(_), Result) :- true | Result = error(unsafe_tabled_rule).
+
+table_snapshot(error(E), _, _, Reply) :- true | Reply = error(E).
+table_snapshot(ok(Model), P, A, Reply) :- true |
+    datalog:relation(Model, P, Facts), answer_clauses(Facts, P, A, Clauses),
+    Reply = snapshot(Clauses).
+
+answer_clauses([], _, _, Out) :- true | Out = [].
+answer_clauses([f(P,Args)|Facts], P, A, Out) :- true |
+    prolog:length(Args, 0, Count),
+    answer_arity(Count, A, P, Args, Out, Rest),
+    answer_clauses(Facts, P, A, Rest).
+
+answer_arity(A, A, P, Args, Out, Rest) :- true |
+    Out = [cl(0,s(P,Args),a(true))|Rest].
+otherwise.
+answer_arity(_, _, _, _, Out, Rest) :- true | Out = Rest.
+
+compile_closure([], _, _, Result) :- true | Result = ok([]).
+compile_closure([Key|Keys], Seen, DB, Result) :- true |
+    contains_key(Seen, Key, Present), visit(Present, Key, Keys, Seen, DB, Result).
+
+contains_key([], _, Present) :- true | Present = false.
+contains_key([Key|_], Key, Present) :- true | Present = true.
+otherwise.
+contains_key([_|Rest], Key, Present) :- true | contains_key(Rest, Key, Present).
+
+visit(true, _, Keys, Seen, DB, Result) :- true | compile_closure(Keys, Seen, DB, Result).
+visit(false, key(P,A), Keys, Seen, DB, Result) :- true |
+    DB = live_db(Static,Dynamic,_), prolog_db:find_dynamic(Dynamic, P, A, Entry),
+    reserved(P, A, Reserved),
+    compile_entry(Entry, Reserved, Static, P, A, Keys, Seen, DB, Result).
+
+compile_entry(some(_), _, _, _, _, _, _, _, Result) :- true |
+    Result = error(dynamic_table_dependency).
+compile_entry(none, true, _, _, _, _, _, _, Result) :- true |
+    Result = error(unsupported_tabled_goal).
+compile_entry(none, false, Static, P, A, Keys, Seen, DB, Result) :- true |
+    prolog:lookup_pred(Static, P, A, [], [], Clauses),
+    lower_clauses(Clauses, Keys, Lowered),
+    compile_more(Lowered, [key(P,A)|Seen], DB, Result).
+
+compile_more(error(E), _, _, Result) :- true | Result = error(E).
+compile_more(ok(Rules,Keys), Seen, DB, Result) :- true |
+    compile_closure(Keys, Seen, DB, More), collect_rules(More, Rules, Result).
+
+collect_rules(error(E), _, Result) :- true | Result = error(E).
+collect_rules(ok(More), Rules, Result) :- true |
+    datalog:add_specs(Rules, More, All), Result = ok(All).
+
+lower_clauses([], Keys, Out) :- true | Out = ok([],Keys).
+lower_clauses([C|Rest], Keys, Out) :- true |
+    prolog:source_clause(C, Clause), Clause = cl(NV,H,B),
+    conjunction(B, Body, [], Keys, More, Valid),
+    lower_after(Valid, NV, H, Body, Rest, More, Out).
+
+lower_after(false, _, _, _, _, _, Out) :- true | Out = error(unsupported_tabled_goal).
+lower_after(true, NV, H, Body, Rest, Keys, Out) :- true |
+    lower_clauses(Rest, Keys, Tail), lower_cons(Tail, rule(H,Body,[],[],NV), Out).
+
+lower_cons(error(E), _, Out) :- true | Out = error(E).
+lower_cons(ok(Rules,Keys), Rule, Out) :- true | Out = ok([Rule|Rules],Keys).
+
+conjunction(a(true), Out, Tail, Keys, Next, Valid) :- true |
+    Out = Tail, Next = Keys, Valid = true.
+conjunction(s(',',[A,B]), Out, Tail, Keys, Next, Valid) :- true |
+    conjunction(A, Out, Mid, Keys, Local, Left),
+    conjunction(B, Mid, Tail, Local, Next, Right),
+    datalog:head_ok(Left, Right, Valid).
+otherwise.
+conjunction(Goal, Out, Tail, Keys, Next, Valid) :- true |
+    prolog:callable_key(Goal, Key),
+    add_goal(Key, Goal, Out, Tail, Keys, Next, Valid).
+
+add_goal(key(P,A), Goal, Out, Tail, Keys, Next, Valid) :- true |
+    Out = [Goal|Tail], Next = [key(P,A)|Keys], Valid = true.
+add_goal(invalid, _, Out, Tail, Keys, Next, Valid) :- true |
+    Out = Tail, Next = Keys, Valid = false.
+
+% These names have procedural meanings in the interpreter and cannot be
+% treated as empty relations or ordinary clauses in its tabled fragment.
+reserved(P, A, Result) :- true |
+    datalog:memb([key(true,0),key(fail,0),key(false,0),key('!',0),key(nl,0),
+                  key(',',2),key(';',2),key('->',2),key('\\+',1),key(call,1),
+                  key(findall,3),key(throw,1),key(catch,3),key(asserta,1),
+                  key(chr_post,1),key(chr_constraints,1),
+                  key(assertz,1),key(retract,1),key(write,1),key(put_code,1),
+                  key(read,1),key(get_code,1),key('=',2),key(unify_with_occurs_check,2),
+                  key('\\=',2),key('==',2),key(var,1),key(nonvar,1),key(float,1),
+                  key(integer,1),key(number,1),key(string,1),key(is,2),key('<',2),
+                  key('>',2),key('=<',2),key('>=',2),key('=:=',2),key('=\\=',2)],
+                 key(P,A), Result).

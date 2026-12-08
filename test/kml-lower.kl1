@@ -1,0 +1,47 @@
+:- module main.
+
+main :- true |
+    Expr = let_rec(f,x,match(var(x),[arm(ctor(done,[]),literal(ok)),
+                                     arm(bind(y),apply(var(f),var(y)))]),
+                   handle(assign(ref(literal(0)),raise(ctor(stop,[]))),
+                          e,seq(deref(ref(literal(1))),var(e)))),
+    kml_lower:lower(Expr, Program),
+    effects(EffectsOK), expect(Program, EffectsOK).
+
+effects(OK) :- true |
+    kml_lower:lower(seq(apply(lambda(x,var(x)),literal(0)),literal(8)), Elided),
+    kml_lower:lower(seq(var(missing),literal(8)), Preserved),
+    kml_effect:analyze(handle(raise(literal(stop)), e, var(e)), Handled),
+    kml_effect:analyze(lambda(x,ref(var(x))), Closure),
+    kml_effect:analyze(apply(var(f),literal(0)), Unknown),
+    kml_effect:analyze(seq(ref(literal(0)),raise(literal(stop))), StoreAndRaise),
+    expect_effects(Elided, Preserved, Handled, Closure, Unknown, StoreAndRaise, OK).
+
+expect_effects(program(0,[entry(0,constant(8))]),
+               program(0,[entry(0,sequence(1,2)),entry(1,lookup(missing)),entry(2,constant(8))]),
+               effect(no,no,no,no), effect(no,no,no,no), effect(yes,yes,yes,yes),
+               effect(yes,yes,no,no), OK) :- true | OK = true.
+otherwise.
+expect_effects(_, _, _, _, _, _, OK) :- true | OK = false.
+
+expect(program(0, [entry(0,bind_recursive(f,x,1,7)),
+                   entry(1,branch(2,[arm(ctor(done,[]),3),arm(bind(y),4)])),
+                   entry(2,lookup(x)), entry(3,constant(ok)),
+                   entry(4,call(5,6)), entry(5,lookup(f)), entry(6,lookup(y))
+                   |Rest]), true) :- true |
+    expect_rest(Rest).
+otherwise.
+expect(_, _) :- true | report("FAIL kml-lower").
+
+expect_rest([entry(7,catch_value(8,e,13)),
+             entry(8,write_ref(9,11)),
+             entry(9,allocate(10)), entry(10,constant(0)),
+             entry(11,throw_value(12)), entry(12,construct(stop,[])),
+             entry(13,sequence(14,17)), entry(14,read_ref(15)),
+             entry(15,allocate(16)), entry(16,constant(1)),
+             entry(17,lookup(e))]) :- true | report("ok   kml-lower").
+otherwise.
+expect_rest(_) :- true | report("FAIL kml-lower").
+
+report(Text) :- true |
+    klicio:klicio([stdout(normal(Out))]), term:text(Text, Out, [nl,fflush(_)]).

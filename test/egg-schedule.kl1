@@ -1,0 +1,32 @@
+:- module main.
+
+main :- true |
+    Input = s(wrap,[s(pair,[a(a),a(b)])]),
+    Sets = [ruleset(swap,[rewrite(s(pair,[v(0),v(1)]),s(pair,[v(1),v(0)]))]),
+            ruleset(peel,[rewrite(s(wrap,[s(pair,[a(b),v(0)])]),v(0))])],
+    egg_tables:new([], New), seed(New, Input, State),
+    Schedule = seq([run(swap,1),repeat(2,saturate(peel))]),
+    egg_schedule:execute(Sets, Schedule, 6, State, Complete),
+    egg_schedule:execute(Sets, Schedule, 1, State, Exhausted),
+    egg_schedule:execute(Sets, seq([run(peel,1),run(swap,1)]), 2, State, Reversed),
+    egg_schedule:execute(Sets, run(missing,1), 1, State, Unknown),
+    egg_schedule:execute(Sets, repeat(-1,run(swap,1)), 1, State, Invalid),
+    check(Complete, Exhausted, Reversed, Unknown, Invalid, Input).
+
+seed(ok(S), Input, State) :- true | egg_tables:add_term(Input, S, State, _).
+
+check(ok(tables(_,Complete,_,_)), limit(tables(_,Exhausted,_,_)),
+      ok(tables(_,Reversed,_,_)), error(unknown_ruleset), error(invalid_schedule), Input) :- true |
+    egraph:same_class(Input, a(a), Complete, _, CompleteOK),
+    egraph:same_class(Input, a(a), Exhausted, _, ExhaustedOK),
+    egraph:same_class(Input, a(a), Reversed, _, ReversedOK),
+    verdict(CompleteOK, ExhaustedOK, ReversedOK).
+otherwise.
+check(_, _, _, _, _, _) :- true | report("FAIL egg-schedule status").
+
+verdict(true, false, false) :- true | report("ok   egg-schedule").
+otherwise.
+verdict(_, _, _) :- true | report("FAIL egg-schedule verdict").
+
+report(Text) :- true |
+    klicio:klicio([stdout(normal(Out))]), term:text(Text, Out, [nl,fflush(_)]).

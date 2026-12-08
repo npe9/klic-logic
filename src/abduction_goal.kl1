@@ -1,0 +1,131 @@
+% Goal-directed support generation for finite positive abduction.
+% Ground the rule instances in the all-assumptions overapproximation, then
+% use Prolog's pull engine to walk backward from the requested atom. A
+% per-proof-path visited list rules out circular proofs, preserving every
+% minimal support because a positive finite derivation has an acyclic proof.
+:- module abduction_goal.
+
+solve(Facts, Rules, Open, Denials, Query, Budget, Result) :-
+    integer(Budget), Budget >= 0 |
+    abduction:prepare(Facts, Rules, Open, Denials, Query, Input),
+    search(Input, Budget, Result).
+otherwise.
+solve(_, _, _, _, _, _, Result) :- true | Result = error(invalid_budget).
+
+search(error(E), _, Result) :- true | Result = error(E).
+search(ready(Open,Problem), Budget, Result) :- true |
+    Problem = problem(Facts,Rules,_,Query),
+    start_supports(Facts, Rules, Open, Query, Requests),
+    collect(Requests, Candidates, []),
+    rank(Candidates, Ordered),
+    assess_all(Ordered, Problem, searching(Budget,[],[]), Final),
+    abduction:finish_search(Final, Result).
+
+start_supports(Facts, Rules, Open, Query, Requests) :- true |
+    abduction:append(Open, Facts, Seed),
+    datalog:evaluate_positive(Seed, Rules, Evaluation),
+    ground_edges(Evaluation, Rules, Edges),
+    support_program(Body),
+    seed_clauses(Facts, known, DB0, Body),
+    seed_clauses(Open, open, DB1, DB0),
+    edge_clauses(Edges, Clauses, DB1),
+    prolog:preload(Clauses, [], DB),
+    encode_fact(Query, Goal),
+    prolog:solutions(s(support,[Goal,a([]),a([]),v(0)]), [v(0)], 1, DB, Requests).
+
+ground_edges(ok(Model), Rules, Edges) :- true |
+    datalog:number_rules(Rules, 0, Numbered),
+    ground_rules(Numbered, Model, Edges, []).
+
+ground_rules([], _, Out, Tail) :- true | Out = Tail.
+ground_rules([proof_rule(ID,H,Body)|Rules], Model, Out, Tail) :- true |
+    datalog:eval(Body, Model, [], proof_rule(ID,H,Body), Out, Rest),
+    ground_rules(Rules, Model, Rest, Tail).
+
+encode_fact(f(P,Args), Term) :- true |
+    prolog:list_term(Args, List), Term = s(fact,[a(P),List]).
+
+encode_premises([], Term) :- true | Term = a([]).
+encode_premises([F|Fs], Term) :- true |
+    encode_fact(F, Encoded), Term = s('.',[Encoded,Rest]), encode_premises(Fs, Rest).
+
+seed_clauses([], _, Out, Tail) :- true | Out = Tail.
+seed_clauses([F|Fs], P, Out, Tail) :- true |
+    encode_fact(F, Term), Out = [cl(0,s(P,[Term]),a(true))|Rest],
+    seed_clauses(Fs, P, Rest, Tail).
+
+edge_clauses([], Out, Tail) :- true | Out = Tail.
+edge_clauses([step(_,Fact,Premises)|Edges], Out, Tail) :- true |
+    encode_fact(Fact, Term), encode_premises(Premises, Body),
+    Out = [cl(0,s(edge,[Term,Body]),a(true))|Rest], edge_clauses(Edges, Rest, Tail).
+
+support_program(Clauses) :- true |
+    Clauses = [
+        cl(4,s(support,[v(0),v(1),v(2),v(3)]),
+             s(',',[s('\\+',[s(seen,[v(0),v(1)])]),
+                    s(prove,[v(0),s('.',[v(0),v(1)]),v(2),v(3)])])),
+        cl(3,s(prove,[v(0),v(1),v(2),v(2)]),s(known,[v(0)])),
+        cl(3,s(prove,[v(0),v(1),v(2),s('.',[v(0),v(2)])]),s(open,[v(0)])),
+        cl(5,s(prove,[v(0),v(1),v(2),v(3)]),
+             s(',',[s(edge,[v(0),v(4)]),s(prove_all,[v(4),v(1),v(2),v(3)])])),
+        cl(2,s(prove_all,[a([]),v(0),v(1),v(1)]),a(true)),
+        cl(6,s(prove_all,[s('.',[v(0),v(1)]),v(2),v(3),v(4)]),
+             s(',',[s(support,[v(0),v(2),v(3),v(5)]),
+                    s(prove_all,[v(1),v(2),v(5),v(4)])])),
+        cl(2,s(seen,[v(0),s('.',[v(0),v(1)])]),a(true)),
+        cl(3,s(seen,[v(0),s('.',[v(1),v(2)])]),s(seen,[v(0),v(2)]))
+    ].
+
+collect(Requests, Out, Tail) :- true |
+    Requests = [next(Answer)|Rest], collect_next(Answer, Rest, Out, Tail).
+
+collect_next(no, Rest, Out, Tail) :- true | Rest = [stop], Out = Tail.
+collect_next(sol([Support]), Rest, Out, Tail) :- true |
+    decode_support(Support, Raw), datalog:sort_facts(Raw, Sorted),
+    abduction:unique(Sorted, Set), datalog:count(Set, 0, Size),
+    Out = [candidate(Size,Set)|Next], collect(Rest, Next, Tail).
+
+decode_support(a([]), Facts) :- true | Facts = [].
+decode_support(s('.',[s(fact,[a(P),List]),Tail]), Facts) :- true |
+    decode_list(List, Args), Facts = [f(P,Args)|Rest], decode_support(Tail, Rest).
+
+decode_list(a([]), Out) :- true | Out = [].
+decode_list(s('.',[A,Tail]), Out) :- true |
+    Out = [A|Rest], decode_list(Tail, Rest).
+
+% Sort by set size then by the same lexical fact order as finite search.
+rank([], Out) :- true | Out = [].
+rank([C], Out) :- true | Out = [C].
+rank([A,B|Rest], Out) :- true |
+    datalog:split([A,B|Rest], L, R), rank(L, X), rank(R, Y), merge(X, Y, Out).
+
+merge([], R, Out) :- true | Out = R.
+merge([C|Cs], [], Out) :- true | Out = [C|Cs].
+merge([A|As], [B|Bs], Out) :- true |
+    compare_candidates(A, B, C), merge_next(C, A, As, B, Bs, Out).
+
+merge_next(C, A, As, B, Bs, Out) :- C < 0 | Out = [A|Rest], merge(As, [B|Bs], Rest).
+merge_next(0, A, As, _, Bs, Out) :- true | Out = [A|Rest], merge(As, Bs, Rest).
+merge_next(C, A, As, B, Bs, Out) :- C > 0 | Out = [B|Rest], merge([A|As], Bs, Rest).
+
+compare_candidates(candidate(N,_), candidate(M,_), C) :- N =\= M | C := N - M.
+compare_candidates(candidate(N,A), candidate(N,B), C) :- true | compare_facts(A, B, C).
+
+compare_facts([], [], C) :- true | C = 0.
+compare_facts([f(P,A)|As], [f(Q,B)|Bs], C) :- true |
+    datalog:tcmp(s(P,A), s(Q,B), First), compare_tail(First, As, Bs, C).
+
+compare_tail(0, As, Bs, C) :- true | compare_facts(As, Bs, C).
+otherwise.
+compare_tail(First, _, _, C) :- true | C = First.
+
+assess_all([], _, State, Out) :- true | Out = State.
+assess_all([_|_], _, stopped(Found), Out) :- true | Out = stopped(Found).
+assess_all([candidate(_,C)|Rest], Problem, searching(Budget,Found,Bans), Out) :- true |
+    abduction:pruned(Bans, C, Pruned),
+    assess_next(Pruned, C, Rest, Problem, searching(Budget,Found,Bans), Out).
+
+assess_next(true, _, Rest, Problem, State, Out) :- true |
+    assess_all(Rest, Problem, State, Out).
+assess_next(false, C, Rest, Problem, State, Out) :- true |
+    abduction:assess(C, Problem, State, Next), assess_all(Rest, Problem, Next, Out).

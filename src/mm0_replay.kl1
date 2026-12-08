@@ -1,0 +1,369 @@
+% MMB proof replay. A fresh ID identifies each allocated
+% expression. Heap references reuse the same expression and identity.
+:- module mm0_replay.
+
+theorem(Code, Args, Unify, Context, Out) :- true |
+    declaration(theorem, Code, Args, Unify, Context, Out).
+
+declaration(Kind, Code, Args, Unify, Context, Out) :- true |
+    initial(Args, 0, 0, [], Initial),
+    start(Initial, Kind, Code, Unify, Context, Out).
+
+initial([], N, Bound, H, Out) :- true | Out = ok(N,Bound,H).
+initial([arg(S,free,Deps)|Rest], N, Bound, H, Out) :- true |
+    E = expr(N,S,variable(Deps)), subst:bind(N, item(E), H, Next),
+    More := N + 1, initial(Rest, More, Bound, Next, Out).
+initial([arg(S,bound,[Bound])|Rest], N, Bound, H, Out) :- Bound < 55 |
+    E = expr(N,S,bound(Bound)), subst:bind(N, item(E), H, Next),
+    More := N + 1, B := Bound + 1, initial(Rest, More, B, Next, Out).
+otherwise.
+initial(_, _, _, _, Out) :- true | Out = error(invalid_binding_descriptor).
+
+start(error(E), _, _, _, _, Out) :- true | Out = error(E).
+start(ok(N,Bound,H), Kind, Code, Unify, Context, Out) :- true |
+    execute(Code, state([],H,N,N,[],Bound), Context, declaration(Kind,Unify), H, N, 0, Out).
+
+execute([0], state([Final],_,_,_,Hyps,_), context(Sorts,_,_), declaration(Kind,Unify),
+        H, N, At, Out) :- true |
+    finalize(Kind, Final, Sorts, Unify, Hyps, H, N, At, Out).
+otherwise.
+execute([0|_], _, _, _, _, _, At, Out) :- true | Out = error(at(At,invalid_final_stack)).
+otherwise.
+execute(Code, State, Context, Unify, H, N, At, Out) :- true |
+    mm0_binary:command(Code, Parsed), run_command(Parsed, State, Context, Unify, H, N, At, Out).
+
+finalize(definition(Ret), item(E), _, Unify, [], H, N, At, Out) :- true |
+    E = expr(_,Sort,_), definition_sort(Sort, Ret, Unify, E, H, N, At, Out).
+otherwise.
+finalize(Kind, Final, Sorts, Unify, Hyps, H, N, At, Out) :- true |
+    conclusion(Kind, Final, Expr),
+    finish_decl(Expr, Sorts, Unify, Hyps, H, N, At, Out).
+
+definition_sort(Sort, arg(Sort,free,Allowed), Unify, E, H, N, At, Out) :- true |
+    dependencies(E, _, Free), minus(Free, Allowed, Escapes),
+    definition_dependencies(Escapes, Unify, E, H, N, At, Out).
+otherwise.
+definition_sort(_, _, _, _, _, _, At, Out) :- true |
+    Out = error(at(At,definition_sort_mismatch)).
+
+definition_dependencies([], Unify, E, H, N, At, Out) :- true |
+    unify_stream(Unify, E, [], unify_heap(definition,H), N, Checked),
+    at_error(Checked, At, Out).
+definition_dependencies([_|_], _, _, _, _, At, Out) :- true |
+    Out = error(at(At,definition_dependency_escape)).
+
+conclusion(axiom, item(E), Out) :- true | Out = ok(E).
+conclusion(theorem, proof(E), Out) :- true | Out = ok(E).
+otherwise.
+conclusion(_, _, Out) :- true | Out = error(invalid_final_stack).
+
+finish_decl(error(E), _, _, _, _, _, At, Out) :- true | Out = error(at(At,E)).
+finish_decl(ok(E), Sorts, Unify, Hyps, H, N, At, Out) :- true |
+    E = expr(_,Sort,_), subst:lookup(Sort, Sorts, Found),
+    provable(Found, E, Unify, Hyps, H, N, At, Out).
+
+provable(some(sort(Flags)), E, Unify, Hyps, H, N, At, Out) :- (Flags / 4) mod 2 =:= 1 |
+    unify_stream(Unify, E, Hyps, unify_heap(declaration,H), N, Checked), at_error(Checked, At, Out).
+otherwise.
+provable(_, _, _, _, _, _, At, Out) :- true | Out = error(at(At,nonprovable_conclusion)).
+
+run_command(error(E), _, _, _, _, _, At, Out) :- true | Out = error(at(At,E)).
+run_command(ok(Tag,Arg,Width,Rest), State, Context, Unify, H, N, At, Out) :- true |
+    Unify = declaration(Kind,_),
+    declaration_step(Kind, Tag, Arg, State, Context, Checked), Next := At + Width,
+    resumed(Checked, Rest, Context, Unify, H, N, At, Next, Out).
+
+resumed(error(E), _, _, _, _, _, At, _, Out) :- true | Out = error(at(At,E)).
+resumed(ok(State), Rest, Context, Unify, H, N, _, At, Out) :- true |
+    execute(Rest, State, Context, Unify, H, N, At, Out).
+
+at_error(ok(Stack), _, Out) :- true | final_hypotheses(Stack, Out).
+at_error(error(E), At, Out) :- true | Out = error(at(At,E)).
+final_hypotheses([], Out) :- true | Out = ok.
+otherwise.
+final_hypotheses(_, Out) :- true | Out = error(unused_hypotheses).
+
+declaration_step(definition(_), Tag, _, _, _, Out) :- Tag >= 20, Tag =< 22 |
+    Out = error(invalid_definition_command(Tag)).
+declaration_step(Kind, 27, 0, State, Context, Out) :- true |
+    unfold_mode(Kind, Mode), unfold_step(Mode, State, Context, Out).
+otherwise.
+declaration_step(_, Tag, Arg, State, Context, Out) :- true |
+    step(Tag, Arg, State, Context, Out).
+
+% Context contains only declarations already available at this point.
+% The theorem table contains checked rule(Arguments,UnifyBytes) entries.
+step(Tag, I, State, context(_,Terms,_), Out) :- Tag >= 16, Tag =< 17, integer(I) |
+    subst:lookup(I, Terms, Found), construct(Found, Tag, I, State, Out).
+step(18, I, state(S,H,N,Id,Hyps,Bound), _, Out) :- integer(I), I < N |
+    subst:lookup(I, H, Entry), proof_reference(Entry, state(S,H,N,Id,Hyps,Bound), Out).
+step(19, Sort, State, context(Sorts,_,_), Out) :- integer(Sort) |
+    subst:lookup(Sort, Sorts, Found), dummy(Found, Sort, State, Out).
+step(Tag, I, State, context(_,_,Rules), Out) :- Tag >= 20, Tag =< 21, integer(I) |
+    subst:lookup(I, Rules, Found), apply_rule(Found, Tag, I, State, Out).
+step(22, 0, state([item(E)|S],H,N,Id,Hyps,Bound), context(Sorts,_,_), Out) :- true |
+    E = expr(_,Sort,_), subst:lookup(Sort, Sorts, Found),
+    hyp(Found, E, S, H, N, Id, Hyps, Bound, Out).
+step(23, 0, state([proof(R),item(L)|S],H,N,Id,Hyps,Bound), _, Out) :- true |
+    Out = ok(state([obligation(L,R),proof(L)|S],H,N,Id,Hyps,Bound)).
+step(24, 0, state([obligation(expr(I,_,_),expr(I,_,_))|S],H,N,Id,Hyps,Bound), _, Out) :- true |
+    Out = ok(state(S,H,N,Id,Hyps,Bound)).
+step(25, 0, state([obligation(L,R)|S],H,N,Id,Hyps,Bound), _, Out) :- true |
+    Out = ok(state([obligation(R,L)|S],H,N,Id,Hyps,Bound)).
+step(26, 0, state([obligation(expr(_,_,term(T,L,_,_)),expr(_,_,term(T,R,_,_)))|S],H,N,Id,Hyps,Bound), _, Out) :- true |
+    congruence(L, R, S, New), Out = ok(state(New,H,N,Id,Hyps,Bound)).
+step(28, 0, state([obligation(L,R)|S],H,N,Id,Hyps,Bound), _, Out) :- true |
+    Out = ok(state([obligation(L,R),equation(L,R)|S],H,N,Id,Hyps,Bound)).
+step(30, 0, state([equation(L,R)|S],H,N,Id,Hyps,Bound), _, Out) :- true |
+    subst:bind(N, equation(L,R), H, Updated), Next := N + 1,
+    Out = ok(state(S,Updated,Next,Id,Hyps,Bound)).
+step(31, 0, state([E|S],H,N,Id,Hyps,Bound), _, Out) :- true |
+    saveable(E, state(S,H,N,Id,Hyps,Bound), Out).
+otherwise.
+step(Tag, I, _, _, Out) :- true | Out = error(invalid_proof_command(Tag,I)).
+
+dummy(some(sort(Flags)), Sort, state(S,H,N,Id,Hyps,Bound), Out) :-
+    (Flags / 2) mod 2 =:= 0, Bound < 55 |
+    E = item(expr(Id,Sort,bound(Bound))),
+    Next := Id + 1, B := Bound + 1,
+    stash(E, state(S,H,N,Next,Hyps,B), Out).
+otherwise.
+dummy(_, Sort, _, Out) :- true | Out = error(invalid_dummy_sort_or_limit(Sort)).
+
+saveable(obligation(_,_), _, Out) :- true | Out = error(cannot_save_obligation).
+otherwise.
+saveable(E, State, Out) :- true | stash(E, State, Out).
+
+proof_reference(some(equation(expr(L,_,_),expr(R,_,_))),
+                state([obligation(expr(L,_,_),expr(R,_,_))|S],H,N,Id,Hyps,Bound), Out) :- true |
+    Out = ok(state(S,H,N,Id,Hyps,Bound)).
+otherwise.
+proof_reference(some(equation(_,_)), _, Out) :- true | Out = error(conversion_reference_mismatch).
+proof_reference(some(item(E)), state(S,H,N,Id,Hyps,Bound), Out) :- true |
+    Out = ok(state([item(E)|S],H,N,Id,Hyps,Bound)).
+proof_reference(some(proof(E)), state(S,H,N,Id,Hyps,Bound), Out) :- true |
+    Out = ok(state([proof(E)|S],H,N,Id,Hyps,Bound)).
+
+congruence([], [], S, Out) :- true | Out = S.
+congruence([L|Ls], [R|Rs], S, Out) :- true |
+    Out = [obligation(L,R)|Rest], congruence(Ls, Rs, S, Rest).
+
+unfold_mode(definition(_), Mode) :- true | Mode = definition.
+otherwise.
+unfold_mode(_, Mode) :- true | Mode = unfold_proof.
+
+unfold_step(Mode, state([item(E),obligation(expr(_,_,term(T,Args,_,_)),R)|S],H,N,Id,Hyps,Bound),
+            context(_,Terms,_), Out) :- true |
+    subst:lookup(T, Terms, Found),
+    unfold(Found, T, Mode, Args, E, R, state(S,H,N,Id,Hyps,Bound), Out).
+otherwise.
+unfold_step(_, _, _, Out) :- true | Out = error(invalid_proof_command(27,0)).
+
+unfold(some(term_decl(_,_,1,definition(Bytes))), _, Mode, Args, E, R, State, Out) :- true |
+    seed(Args, 0, [], Count, Heap), unify_stream(Bytes, E, [], unify_heap(Mode,Heap), Count, Checked),
+    unfolded(Checked, E, R, State, Out).
+otherwise.
+unfold(_, T, _, _, _, _, _, Out) :- true | Out = error(not_a_definition(T)).
+
+unfolded(ok([]), E, R, state(S,H,N,Id,Hyps,Bound), Out) :- true |
+    Out = ok(state([obligation(E,R)|S],H,N,Id,Hyps,Bound)).
+unfolded(error(E), _, _, _, Out) :- true | Out = error(E).
+
+hyp(some(sort(Flags)), E, S, H, N, Id, Hyps, Bound, Out) :- (Flags / 4) mod 2 =:= 1 |
+    subst:bind(N, proof(E), H, More), Next := N + 1,
+    Out = ok(state(S,More,Next,Id,[proof(E)|Hyps],Bound)).
+otherwise.
+hyp(_, _, _, _, _, _, _, _, Out) :- true | Out = error(nonprovable_hypothesis).
+
+construct(none, _, I, _, Out) :- true | Out = error(unknown_term(I)).
+construct(some(term_decl(Args,arg(Sort,free,Deps),_,_)), Tag, I, state(S,H,N,Id,Hyps,Bound), Out) :- true |
+    reverse(Args, [], Rev), pop_args(Rev, S, [], Popped),
+    constructed(Popped, Args, Deps, Tag, I, Sort, H, N, Id, Hyps, Bound, Out).
+otherwise.
+construct(_, _, _, _, Out) :- true | Out = error(invalid_term_descriptor).
+
+constructed(error(E), _, _, _, _, _, _, _, _, _, _, Out) :- true | Out = error(E).
+constructed(ok(Args,S), Signature, Return, Tag, I, Sort, H, N, Id, Hyps, Bound, Out) :- true |
+    term_dependencies(Signature, Args, Return, All, Free),
+    Next := Id + 1, E = item(expr(Id,Sort,term(I,Args,All,Free))),
+    push_result(Tag, E, state(S,H,N,Next,Hyps,Bound), Out).
+
+pop_args([], S, Acc, Out) :- true | Out = ok(Acc,S).
+pop_args([arg(Sort,free,_)|Rest], [item(expr(Id,Sort,Node))|S], Acc, Out) :- true |
+    pop_args(Rest, S, [expr(Id,Sort,Node)|Acc], Out).
+pop_args([arg(Sort,bound,_)|Rest], [item(expr(Id,Sort,bound(B)))|S], Acc, Out) :- true |
+    pop_args(Rest, S, [expr(Id,Sort,bound(B))|Acc], Out).
+otherwise.
+pop_args(_, _, _, Out) :- true | Out = error(invalid_stack_argument).
+
+apply_rule(none, _, I, _, Out) :- true | Out = error(unknown_theorem(I)).
+apply_rule(some(rule(Args,Bytes)), Tag, _, state([item(E)|S],H,N,Id,Hyps,Bound), Out) :- true |
+    reverse(Args, [], Rev), pop_args(Rev, S, [], Popped),
+    discharge(Popped, Args, Bytes, E, Tag, H, N, Id, Hyps, Bound, Out).
+otherwise.
+apply_rule(_, _, _, _, Out) :- true | Out = error(missing_theorem_expression).
+
+discharge(error(E), _, _, _, _, _, _, _, _, _, Out) :- true | Out = error(E).
+discharge(ok(Args,S), Signature, Bytes, E, Tag, H, N, Id, Hyps, Bound, Out) :- true |
+    substitution(Signature, Args, 0, [], [], Valid),
+    checked_substitution(Valid, Args, S, Bytes, E, Tag, H, N, Id, Hyps, Bound, Out).
+
+checked_substitution(false, _, _, _, _, _, _, _, _, _, _, Out) :- true |
+    Out = error(disjoint_variable_violation).
+checked_substitution(true, Args, S, Bytes, E, Tag, H, N, Id, Hyps, Bound, Out) :- true |
+    seed(Args, 0, [], Count, UHeap), unify_stream(Bytes, E, S, unify_heap(application,UHeap), Count, Checked),
+    applied(Checked, E, Tag, H, N, Id, Hyps, Bound, Out).
+
+applied(error(E), _, _, _, _, _, _, _, Out) :- true | Out = error(E).
+applied(ok(S), E, Tag, H, N, Id, Hyps, Bound, Out) :- true |
+    push_result(Tag, proof(E), state(S,H,N,Id,Hyps,Bound), Out).
+
+push_result(Tag, E, state(S,H,N,Id,Hyps,Bound), Out) :- Tag mod 2 =:= 0 |
+    Out = ok(state([E|S],H,N,Id,Hyps,Bound)).
+push_result(Tag, E, State, Out) :- Tag mod 2 =:= 1 | stash(E, State, Out).
+
+stash(E, state(S,H,N,Id,Hyps,Bound), Out) :- true |
+    subst:bind(N, E, H, Updated), Next := N + 1,
+    Out = ok(state([E|S],Updated,Next,Id,Hyps,Bound)).
+
+seed([], N, Heap, Count, Out) :- true | Count = N, Out = Heap.
+seed([E|Rest], N, Heap, Count, Out) :- true |
+    subst:bind(N, item(E), Heap, Next), More := N + 1,
+    seed(Rest, More, Next, Count, Out).
+
+unify_stream(Bytes, E, Proofs, Heap, N, Out) :- true |
+    unify(Bytes, [E], Proofs, Heap, N, Out).
+
+unify([0|_], [], Proofs, _, _, Out) :- true | Out = ok(Proofs).
+otherwise.
+unify(Bytes, Exprs, Proofs, Heap, N, Out) :- true |
+    mm0_binary:command(Bytes, Parsed), unify_step(Parsed, Exprs, Proofs, Heap, N, Out).
+
+unify_step(ok(50,I,_,Rest), [expr(Id,_,_)|Es], Proofs, unify_heap(Mode,Heap), N, Out) :-
+    integer(I), I < N |
+    subst:lookup(I, Heap, Entry), saved_reference(Entry, Ref),
+    match_ref(Ref, Id, Rest, Es, Proofs, unify_heap(Mode,Heap), N, Out).
+unify_step(ok(Tag,I,_,Rest), [expr(Id,Sort,term(I,Args,All,Free))|Es], Proofs, Heap, N, Out) :-
+    Tag >= 48, Tag =< 49 |
+    unify_save(Tag, expr(Id,Sort,term(I,Args,All,Free)), Heap, N, Updated, Next),
+    append(Args, Es, More), unify(Rest, More, Proofs, Updated, Next, Out).
+unify_step(ok(51,Sort,_,Rest), [expr(Id,Sort,bound(B))|Es], Proofs, unify_heap(Mode,Heap), N, Out) :- true |
+    dummy_freshness(Mode, Heap, N, B, Checked),
+    unify_dummy(Checked, expr(Id,Sort,bound(B)), Rest, Es, Proofs, unify_heap(Mode,Heap), N, Out).
+unify_step(ok(54,0,_,Rest), [], [proof(E)|Proofs], unify_heap(declaration,H), N, Out) :- true |
+    unify(Rest, [E], Proofs, unify_heap(declaration,H), N, Out).
+unify_step(ok(54,0,_,Rest), Es, [proof(E)|Proofs], unify_heap(application,H), N, Out) :- true |
+    unify(Rest, [E|Es], Proofs, unify_heap(application,H), N, Out).
+otherwise.
+unify_step(_, _, _, _, _, Out) :- true | Out = error(unify_proof_mismatch).
+
+saved_reference(some(saved(E)), Out) :- true | Out = some(item(E)).
+otherwise.
+saved_reference(Entry, Out) :- true | Out = Entry.
+
+dummy_freshness(definition, Heap, N, B, Out) :- true |
+    fresh_index(0, N, Heap, B, free, Out).
+dummy_freshness(unfold_proof, Heap, N, B, Out) :- true |
+    fresh_index(0, N, Heap, B, all, Out).
+otherwise.
+dummy_freshness(_, _, _, _, Out) :- true | Out = error(dummy_in_theorem).
+
+fresh_index(I, N, _, _, _, Out) :- I >= N | Out = ok.
+fresh_index(I, N, Heap, B, Measure, Out) :- I < N |
+    subst:lookup(I, Heap, Entry), dependency_entry(Entry, Measure, Deps),
+    member(B, Deps, Collision), Next := I + 1,
+    fresh_next(Collision, Next, N, Heap, B, Measure, Out).
+
+dependency_entry(some(saved(_)), _, Deps) :- true | Deps = [].
+dependency_entry(some(item(E)), free, Deps) :- true | dependencies(E, _, Deps).
+dependency_entry(some(item(E)), all, Deps) :- true | dependencies(E, Deps, _).
+
+fresh_next(true, _, _, _, _, _, Out) :- true | Out = error(dummy_disjoint_variable_violation).
+fresh_next(false, I, N, Heap, B, Measure, Out) :- true |
+    fresh_index(I, N, Heap, B, Measure, Out).
+
+unify_dummy(error(E), _, _, _, _, _, _, Out) :- true | Out = error(E).
+unify_dummy(ok, E, Rest, Es, Proofs, unify_heap(Mode,H), N, Out) :- true |
+    subst:bind(N, item(E), H, Updated), Next := N + 1,
+    unify(Rest, Es, Proofs, unify_heap(Mode,Updated), Next, Out).
+
+match_ref(some(item(expr(Id,_,_))), Id, Rest, Es, Proofs, Heap, N, Out) :- true |
+    unify(Rest, Es, Proofs, Heap, N, Out).
+otherwise.
+match_ref(_, _, _, _, _, _, _, Out) :- true | Out = error(unify_reference_mismatch).
+
+unify_save(48, _, Heap, N, Out, Next) :- true | Out = Heap, Next = N.
+unify_save(49, E, unify_heap(Mode,H), N, Out, Next) :- true |
+    subst:bind(N, saved(E), H, Updated), Out = unify_heap(Mode,Updated), Next := N + 1.
+
+append([], Tail, Out) :- true | Out = Tail.
+append([X|Xs], Tail, Out) :- true | Out = [X|Rest], append(Xs, Tail, Rest).
+
+reverse([], Acc, Out) :- true | Out = Acc.
+reverse([X|Xs], Acc, Out) :- true | reverse(Xs, [X|Acc], Out).
+
+% Proof dependencies follow the reference verifier: a binder argument
+% supplies an index but contributes only through ordinary arguments.
+% Definition dependencies additionally subtract captured variables and
+% include the dependencies declared on the result descriptor.
+term_dependencies(Signature, Args, Return, All, Free) :- true |
+    term_dependencies_loop(Signature, Args, 0, [], [], [], Return, All, Free).
+
+term_dependencies_loop([], [], _, Map, All, Local, Return, Proof, Free) :- true |
+    mapped(Return, Map, Added), union(Added, Local, Free), Proof = All.
+term_dependencies_loop([arg(_,bound,_)|Ss], [expr(_,_,bound(B))|Es], I, Map,
+                       All, Local, Return, Proof, Free) :- true |
+    subst:bind(I, B, Map, Extended), Next := I + 1,
+    term_dependencies_loop(Ss, Es, Next, Extended, All, Local, Return, Proof, Free).
+term_dependencies_loop([arg(_,free,Mask)|Ss], [E|Es], I, Map,
+                       All, Local, Return, Proof, Free) :- true |
+    dependencies(E, Occurs, Visible), mapped(Mask, Map, Captured),
+    minus(Visible, Captured, Remaining), union(Occurs, All, More), union(Remaining, Local, Locals),
+    term_dependencies_loop(Ss, Es, I, Map, More, Locals, Return, Proof, Free).
+
+dependencies(expr(_,_,bound(B)), All, Free) :- true | All = [B], Free = [B].
+dependencies(expr(_,_,variable(Deps)), All, Free) :- true | All = Deps, Free = Deps.
+dependencies(expr(_,_,term(_,_,All,Free)), A, F) :- true | A = All, F = Free.
+
+substitution([], [], _, _, _, Valid) :- true | Valid = true.
+substitution([arg(_,bound,_)|Ss], [expr(_,_,bound(B))|Es], I, Map, Seen, Valid) :- true |
+    member(B, Seen, Collision), subst:bind(I, B, Map, More), Next := I + 1,
+    substitution_next(Collision, Ss, Es, Next, More, [B|Seen], Valid).
+substitution([arg(_,free,Mask)|Ss], [E|Es], I, Map, Seen, Valid) :- true |
+    mapped(Mask, Map, Allowed), dependencies(E, Occurs, _),
+    unexpected_dependency(0, I, Map, Allowed, Occurs, Collision), union(Occurs, Seen, More),
+    substitution_next(Collision, Ss, Es, I, Map, More, Valid).
+
+substitution_next(true, _, _, _, _, _, Valid) :- true | Valid = false.
+substitution_next(false, Ss, Es, I, Map, Seen, Valid) :- true |
+    substitution(Ss, Es, I, Map, Seen, Valid).
+
+unexpected_dependency(I, Count, _, _, _, Out) :- I >= Count | Out = false.
+unexpected_dependency(I, Count, Map, Allowed, Occurs, Out) :- I < Count |
+    subst:lookup(I, Map, some(B)), member(B, Allowed, Permitted), member(B, Occurs, Present),
+    Next := I + 1, dependency_next(Permitted, Present, Next, Count, Map, Allowed, Occurs, Out).
+
+dependency_next(false, true, _, _, _, _, _, Out) :- true | Out = true.
+otherwise.
+dependency_next(_, _, I, Count, Map, Allowed, Occurs, Out) :- true |
+    unexpected_dependency(I, Count, Map, Allowed, Occurs, Out).
+
+mapped([], _, Out) :- true | Out = [].
+mapped([I|Rest], Map, Out) :- true |
+    subst:lookup(I, Map, some(B)), Out = [B|More], mapped(Rest, Map, More).
+
+member(_, [], Out) :- true | Out = false.
+member(X, [X|_], Out) :- true | Out = true.
+otherwise.
+member(X, [_|Rest], Out) :- true | member(X, Rest, Out).
+
+union([], Set, Out) :- true | Out = Set.
+union([X|Xs], Set, Out) :- true |
+    member(X, Set, Found), include_new(Found, X, Set, Next), union(Xs, Next, Out).
+
+include_new(true, _, Set, Out) :- true | Out = Set.
+include_new(false, X, Set, Out) :- true | Out = [X|Set].
+
+minus([], _, Out) :- true | Out = [].
+minus([X|Xs], Set, Out) :- true |
+    member(X, Set, Found), minus(Xs, Set, Tail), include_new(Found, X, Tail, Out).

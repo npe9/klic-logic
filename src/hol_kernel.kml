@@ -1,0 +1,573 @@
+(* HOL types and terms. Bound variables are de Bruijn indices; named free
+   variables carry their type. Clients may construct and inspect raw terms. *)
+datatype hol_type = Bool | TypeVar(string) | DefinedType(string) | Arrow(hol_type, hol_type) | TypeApplication(string,type_arguments);;
+datatype type_arguments = NoTypeArguments | TypeArgument(hol_type,type_arguments);;
+datatype type_parameters = NoParameters | Parameter(string,type_parameters);;
+datatype index = Zero | Succ(index);;
+datatype hol_term =
+    Free(string, hol_type)
+  | Constant(string, hol_type)
+  | Bound(index)
+  | Truth
+  | Apply(hol_term, hol_term)
+  | Abstract(hol_type, hol_term)
+  | Equal(hol_term, hol_term);;
+datatype hypotheses = NoHypotheses | Hypothesis(hol_term, hypotheses);;
+datatype term_substitution = NoTerms | ReplaceTerm(hol_term,hol_term,term_substitution);;
+datatype type_substitution = NoTypes | ReplaceType(string,hol_type,type_substitution);;
+datatype type_laws('a) = TypeLaws('a,'a);;
+datatype checked('a) = Rejected | Accepted('a);;
+
+signature HOL_KERNEL = sig
+    type thm;
+    val type_of : hol_term -> checked(hol_type);
+    val assume : hol_term -> checked(thm);
+    val refl : hol_term -> checked(thm);
+    val beta : hol_term -> checked(thm);
+    val abs : hol_term -> thm -> checked(thm);
+    val sym : thm -> checked(thm);
+    val trans : thm -> thm -> checked(thm);
+    val mk_comb : thm -> thm -> checked(thm);
+    val eq_mp : thm -> thm -> checked(thm);
+    val deduct_antisym : thm -> thm -> thm;
+    val inst : term_substitution -> thm -> checked(thm);
+    val inst_type : type_substitution -> thm -> checked(thm);
+    val define : string -> hol_term -> checked(thm);
+    val define_type : string -> string -> string -> thm -> checked(type_laws(thm));
+    val define_type_poly : string -> type_parameters -> string -> string -> thm -> checked(type_laws(thm));
+    val matches : hypotheses -> hol_term -> thm -> bool;
+    val conclusion : thm -> hol_term;
+    val hypotheses : thm -> hypotheses;
+end;;
+
+structure Hol :> HOL_KERNEL = struct
+    type thm = theorem;;
+    datatype theorem = Theorem(hypotheses, hol_term);;
+    datatype context = Empty | Binding(hol_type, context);;
+    local constants = ref Table.empty();;
+    local defined_types = ref Table.empty();;
+
+    local same_index =
+        let rec same a = fun b ->
+            match a with
+            | Zero -> (match b with Zero -> true | _ -> false)
+            | Succ(i) -> (match b with Succ(j) -> same i j | _ -> false)
+        in same;;
+
+    local arity =
+        let rec count args =
+            match args with
+            | NoTypeArguments -> Zero
+            | TypeArgument(_,rest) -> Succ(count rest)
+        in count;;
+
+    local type_equal =
+        let rec same a = fun b ->
+            match a with
+            | Bool -> (match b with Bool -> true | _ -> false)
+            | TypeVar(x) -> (match b with TypeVar(y) -> x == y | _ -> false)
+            | DefinedType(x) -> (match b with DefinedType(y) -> x == y | _ -> false)
+            | TypeApplication(name,args) -> (match b with
+                | TypeApplication(other,more) ->
+                    (let rec arguments xs = fun ys -> match xs with
+                        | NoTypeArguments -> (match ys with NoTypeArguments -> true | _ -> false)
+                        | TypeArgument(x,rest) -> (match ys with
+                            | TypeArgument(y,tail) -> (match same x y with true -> arguments rest tail | false -> false)
+                            | _ -> false)
+                     in match name == other with true -> arguments args more | false -> false)
+                | _ -> false)
+            | Arrow(x,y) -> (match b with
+                | Arrow(u,v) -> (match same x u with true -> same y v | false -> false)
+                | _ -> false)
+        in same;;
+
+    local valid_type =
+        let rec valid t =
+            match t with
+            | Bool -> true
+            | TypeVar(_) -> true
+            | DefinedType(name) -> (match Table.get(!defined_types,name) with
+                | Table.Found(Zero) -> true
+                | _ -> false)
+            | TypeApplication(name,args) -> (match Table.get(!defined_types,name) with
+                | Table.Found(Succ(n)) ->
+                    (let rec all types = match types with
+                        | NoTypeArguments -> true
+                        | TypeArgument(t,rest) -> (match valid t with true -> all rest | false -> false)
+                     in match same_index (Succ(n)) (arity args) with true -> all args | false -> false)
+                | _ -> false)
+            | Arrow(a,b) -> (match valid a with true -> valid b | false -> false)
+        in valid;;
+
+    local lookup =
+        let rec find i = fun context ->
+            match context with
+            | Empty -> Rejected
+            | Binding(t,rest) -> (match i with
+                | Zero -> Accepted(t)
+                | Succ(j) -> find j rest)
+        in find;;
+
+    local type_replacement =
+        let rec find name = fun substitutions ->
+            match substitutions with
+            | NoTypes -> Rejected
+            | ReplaceType(from,to,rest) -> (match name == from with
+                | true -> Accepted(to)
+                | false -> find name rest)
+        in find;;
+
+    local match_type =
+        let rec match_instance scheme = fun actual -> fun bindings ->
+            match scheme with
+            | Bool -> (match actual with Bool -> Accepted(bindings) | _ -> Rejected)
+            | DefinedType(_) -> (match type_equal scheme actual with
+                | true -> Accepted(bindings) | false -> Rejected)
+            | TypeVar(name) -> (match type_replacement name bindings with
+                | Rejected -> Accepted(ReplaceType(name,actual,bindings))
+                | Accepted(expected) -> (match type_equal expected actual with
+                    | true -> Accepted(bindings)
+                    | false -> Rejected))
+            | TypeApplication(name,args) -> (match actual with
+                | TypeApplication(other,more) ->
+                    (let rec match_args xs = fun ys -> fun current -> match xs with
+                        | NoTypeArguments -> (match ys with NoTypeArguments -> Accepted(current) | _ -> Rejected)
+                        | TypeArgument(x,rest) -> (match ys with
+                            | TypeArgument(y,tail) -> (match match_instance x y current with
+                                | Accepted(next) -> match_args rest tail next
+                                | Rejected -> Rejected)
+                            | _ -> Rejected)
+                     in match name == other with true -> match_args args more bindings | false -> Rejected)
+                | _ -> Rejected)
+            | Arrow(a,b) -> (match actual with
+                | Arrow(x,y) -> (match match_instance a x bindings with
+                    | Rejected -> Rejected
+                    | Accepted(next) -> match_instance b y next)
+                | _ -> Rejected)
+        in match_instance;;
+
+    local infer =
+        let rec check term = fun context ->
+            match term with
+            | Free(_,t) -> (match valid_type t with true -> Accepted(t) | false -> Rejected)
+            | Constant(name,t) -> (match valid_type t with
+                | false -> Rejected
+                | true -> (match Table.get(!constants,name) with
+                    | Table.Missing -> Rejected
+                    | Table.Found(scheme) -> (match match_type scheme t NoTypes with
+                        | Accepted(_) -> Accepted(t)
+                        | Rejected -> Rejected)))
+            | Bound(i) -> lookup i context
+            | Truth -> Accepted(Bool)
+            | Apply(f,x) -> (match check f context with
+                | Accepted(Arrow(a,b)) -> (match check x context with
+                    | Accepted(t) -> (match type_equal a t with
+                        | true -> Accepted(b)
+                        | false -> Rejected)
+                    | Rejected -> Rejected)
+                | _ -> Rejected)
+            | Abstract(t,body) -> (match valid_type t with
+                | false -> Rejected
+                | true -> (match check body (Binding(t,context)) with
+                    | Accepted(u) -> Accepted(Arrow(t,u))
+                    | Rejected -> Rejected))
+            | Equal(x,y) -> (match check x context with
+                | Accepted(t) -> (match check y context with
+                    | Accepted(u) -> (match type_equal t u with
+                        | true -> Accepted(Bool)
+                        | false -> Rejected)
+                    | Rejected -> Rejected)
+                | Rejected -> Rejected)
+        in check;;
+
+    local term_equal =
+        let rec same a = fun b ->
+            match a with
+            | Free(x,t) -> (match b with
+                | Free(y,u) -> (match x == y with true -> type_equal t u | false -> false)
+                | _ -> false)
+            | Constant(x,t) -> (match b with
+                | Constant(y,u) -> (match x == y with true -> type_equal t u | false -> false)
+                | _ -> false)
+            | Bound(i) -> (match b with Bound(j) -> same_index i j | _ -> false)
+            | Truth -> (match b with Truth -> true | _ -> false)
+            | Apply(f,x) -> (match b with
+                | Apply(g,y) -> (match same f g with true -> same x y | false -> false)
+                | _ -> false)
+            | Abstract(t,x) -> (match b with
+                | Abstract(u,y) -> (match type_equal t u with true -> same x y | false -> false)
+                | _ -> false)
+            | Equal(x,y) -> (match b with
+                | Equal(u,v) -> (match same x u with true -> same y v | false -> false)
+                | _ -> false)
+        in same;;
+
+    local contains =
+        let rec has term = fun hyps ->
+            match hyps with
+            | NoHypotheses -> false
+            | Hypothesis(h,rest) ->
+                (match term_equal term h with true -> true | false -> has term rest)
+        in has;;
+
+    local union =
+        let rec merge left = fun right ->
+            match left with
+            | NoHypotheses -> right
+            | Hypothesis(h,rest) ->
+                (match contains h right with
+                | true -> merge rest right
+                | false -> Hypothesis(h,merge rest right))
+        in merge;;
+
+    local remove =
+        let rec without term = fun hyps ->
+            match hyps with
+            | NoHypotheses -> NoHypotheses
+            | Hypothesis(h,rest) ->
+                (match term_equal term h with
+                | true -> without term rest
+                | false -> Hypothesis(h,without term rest))
+        in without;;
+
+    (* The beta argument is checked in the empty bound context, so it
+       has no dangling indices to lift when inserted below a binder. *)
+    local lower_index =
+        let rec lower target = fun index ->
+            match target with
+            | Zero -> (match index with Zero -> Zero | Succ(i) -> i)
+            | Succ(t) -> (match index with Zero -> Zero | Succ(i) -> Succ(lower t i))
+        in lower;;
+
+    local beta_body =
+        let rec substitute depth = fun argument -> fun body ->
+            match body with
+            | Bound(i) -> (match same_index depth i with
+                | true -> argument
+                | false -> Bound(lower_index depth i))
+            | Apply(f,x) -> Apply(substitute depth argument f,substitute depth argument x)
+            | Abstract(t,x) -> Abstract(t,substitute (Succ(depth)) argument x)
+            | Equal(x,y) -> Equal(substitute depth argument x,substitute depth argument y)
+            | other -> other
+        in substitute;;
+
+    local bind_free =
+        let rec bind variable = fun depth -> fun body ->
+            match body with
+            | Free(_,_) -> (match term_equal variable body with
+                | true -> Bound(depth)
+                | false -> body)
+            | Apply(f,x) -> Apply(bind variable depth f,bind variable depth x)
+            | Abstract(t,x) -> Abstract(t,bind variable (Succ(depth)) x)
+            | Equal(x,y) -> Equal(bind variable depth x,bind variable depth y)
+            | other -> other
+        in bind;;
+
+    local occurs_free =
+        let rec occurs variable = fun body ->
+            match body with
+            | Free(_,_) -> term_equal variable body
+            | Apply(f,x) -> (match occurs variable f with true -> true | false -> occurs variable x)
+            | Abstract(_,x) -> occurs variable x
+            | Equal(x,y) -> (match occurs variable x with true -> true | false -> occurs variable y)
+            | _ -> false
+        in occurs;;
+
+    local free_in_hypotheses =
+        let rec occurs variable = fun hyps ->
+            match hyps with
+            | NoHypotheses -> false
+            | Hypothesis(h,rest) ->
+                (match occurs_free variable h with true -> true | false -> occurs variable rest)
+        in occurs;;
+
+    let type_of = fun term -> infer term Empty;;
+    let assume = fun term ->
+        match type_of term with
+        | Accepted(Bool) -> Accepted(Theorem(Hypothesis(term,NoHypotheses),term))
+        | _ -> Rejected;;
+    let refl = fun term ->
+        match type_of term with
+        | Accepted(_) -> Accepted(Theorem(NoHypotheses,Equal(term,term)))
+        | Rejected -> Rejected;;
+    let beta = fun redex ->
+        match redex with
+        | Apply(Abstract(_,body),argument) -> (match type_of redex with
+            | Accepted(_) -> Accepted(Theorem(NoHypotheses,Equal(redex,beta_body Zero argument body)))
+            | Rejected -> Rejected)
+        | _ -> Rejected;;
+    let abs = fun variable -> fun theorem ->
+        match variable with
+        | Free(_,t) -> (match theorem with
+            | Theorem(h,Equal(x,y)) -> (match free_in_hypotheses variable h with
+                | false -> Accepted(Theorem(h,Equal(Abstract(t,bind_free variable Zero x),
+                                                   Abstract(t,bind_free variable Zero y))))
+                | true -> Rejected)
+            | _ -> Rejected)
+        | _ -> Rejected;;
+    let sym = fun theorem ->
+        match theorem with
+        | Theorem(h,Equal(a,b)) -> Accepted(Theorem(h,Equal(b,a)))
+        | _ -> Rejected;;
+    let trans = fun first -> fun second ->
+        match first with
+        | Theorem(h,Equal(a,b)) -> (match second with
+            | Theorem(k,Equal(c,d)) -> (match term_equal b c with
+                | true -> Accepted(Theorem(union h k,Equal(a,d)))
+                | false -> Rejected)
+            | _ -> Rejected)
+        | _ -> Rejected;;
+    let mk_comb = fun first -> fun second ->
+        match first with
+        | Theorem(h,Equal(f,g)) -> (match second with
+            | Theorem(k,Equal(x,y)) ->
+                (let result = Equal(Apply(f,x),Apply(g,y)) in
+                 match type_of result with
+                    | Accepted(Bool) -> Accepted(Theorem(union h k,result))
+                    | _ -> Rejected)
+            | _ -> Rejected)
+        | _ -> Rejected;;
+    let eq_mp = fun equality -> fun fact ->
+        match equality with
+        | Theorem(h,Equal(p,q)) -> (match fact with
+            | Theorem(k,term) -> (match term_equal p term with
+                | true -> Accepted(Theorem(union h k,q))
+                | false -> Rejected))
+        | _ -> Rejected;;
+    let deduct_antisym = fun first -> fun second ->
+        match first with
+        | Theorem(h,p) -> (match second with
+            | Theorem(k,q) -> Theorem(union (remove q h) (remove p k),Equal(p,q)));;
+    local term_replacement =
+        let rec find variable = fun substitutions ->
+            match substitutions with
+            | NoTerms -> Rejected
+            | ReplaceTerm(from,to,rest) -> (match term_equal variable from with
+                | true -> Accepted(to)
+                | false -> find variable rest)
+        in find;;
+
+    local valid_terms =
+        let rec valid substitutions =
+            match substitutions with
+            | NoTerms -> true
+            | ReplaceTerm(from,to,rest) -> (match from with
+                | Free(_,expected) -> (match type_of to with
+                    | Accepted(actual) -> (match type_equal expected actual with
+                        | true -> (match term_replacement from rest with
+                            | Rejected -> valid rest
+                            | Accepted(_) -> false)
+                        | false -> false)
+                    | Rejected -> false)
+                | _ -> false)
+        in valid;;
+
+    local valid_types =
+        let rec valid substitutions =
+            match substitutions with
+            | NoTypes -> true
+            | ReplaceType(name,t,rest) -> (match valid_type t with
+                | false -> false
+                | true -> (match type_replacement name rest with
+                    | Rejected -> valid rest
+                    | Accepted(_) -> false))
+        in valid;;
+
+    local substitute_type =
+        let rec substitute replacements = fun t ->
+            match t with
+            | Bool -> Bool
+            | DefinedType(_) -> t
+            | TypeVar(name) -> (match type_replacement name replacements with
+                | Accepted(result) -> result
+                | Rejected -> t)
+            | TypeApplication(name,args) ->
+                (let rec change ts = match ts with
+                    | NoTypeArguments -> NoTypeArguments
+                    | TypeArgument(x,rest) -> TypeArgument(substitute replacements x,change rest)
+                 in TypeApplication(name,change args))
+            | Arrow(a,b) -> Arrow(substitute replacements a,substitute replacements b)
+        in substitute;;
+
+    local rewrite_term =
+        let rec rewrite rewrite_free = fun rewrite_type -> fun term ->
+            match term with
+            | Free(name,t) -> rewrite_free name t
+            | Constant(name,t) -> Constant(name,rewrite_type t)
+            | Apply(f,x) -> Apply(rewrite rewrite_free rewrite_type f,rewrite rewrite_free rewrite_type x)
+            | Abstract(t,x) -> Abstract(rewrite_type t,rewrite rewrite_free rewrite_type x)
+            | Equal(x,y) -> Equal(rewrite rewrite_free rewrite_type x,rewrite rewrite_free rewrite_type y)
+            | other -> other
+        in rewrite;;
+
+    local rewrite_hypotheses =
+        let rec rewrite apply = fun hyps ->
+            match hyps with
+            | NoHypotheses -> NoHypotheses
+            | Hypothesis(h,rest) ->
+                union (Hypothesis(apply h,NoHypotheses)) (rewrite apply rest)
+        in rewrite;;
+
+    local instantiate = fun change -> fun theorem ->
+        match theorem with
+        | Theorem(h,term) -> Accepted(Theorem(rewrite_hypotheses change h,change term));;
+
+    let inst = fun substitutions -> fun theorem ->
+        match valid_terms substitutions with
+        | false -> Rejected
+        | true ->
+            (let replace = fun name -> fun t ->
+                match term_replacement (Free(name,t)) substitutions with
+                | Accepted(r) -> r
+                | Rejected -> Free(name,t)
+             in instantiate (rewrite_term replace (fun t -> t)) theorem);;
+
+    let inst_type = fun substitutions -> fun theorem ->
+        match valid_types substitutions with
+        | false -> Rejected
+        | true ->
+            (let change = substitute_type substitutions in
+             instantiate (rewrite_term (fun name -> fun t -> Free(name,change t)) change) theorem);;
+
+    local type_variables =
+        let rec collect t = fun seen ->
+            match t with
+            | Bool -> seen
+            | DefinedType(_) -> seen
+            | TypeVar(name) -> Table.put(seen,name,true)
+            | TypeApplication(_,args) ->
+                (let rec collect_args ts = fun acc -> match ts with
+                    | NoTypeArguments -> acc
+                    | TypeArgument(x,rest) -> collect_args rest (collect x acc)
+                 in collect_args args seen)
+            | Arrow(a,b) -> collect a (collect b seen)
+        in collect;;
+
+    local supported_type =
+        let rec supported allowed = fun t ->
+            match t with
+            | Bool -> true
+            | DefinedType(_) -> true
+            | TypeVar(name) -> (match Table.get(allowed,name) with
+                | Table.Found(_) -> true
+                | Table.Missing -> false)
+            | TypeApplication(_,args) ->
+                (let rec all ts = match ts with
+                    | NoTypeArguments -> true
+                    | TypeArgument(x,rest) -> (match supported allowed x with true -> all rest | false -> false)
+                 in all args)
+            | Arrow(a,b) -> (match supported allowed a with
+                | true -> supported allowed b
+                | false -> false)
+        in supported;;
+
+    local closed_body =
+        let rec closed allowed = fun term ->
+            match term with
+            | Free(_,_) -> false
+            | Constant(_,t) -> supported_type allowed t
+            | Bound(_) -> true
+            | Truth -> true
+            | Apply(f,x) -> (match closed allowed f with true -> closed allowed x | false -> false)
+            | Equal(x,y) -> (match closed allowed x with true -> closed allowed y | false -> false)
+            | Abstract(t,body) -> (match supported_type allowed t with
+                | true -> closed allowed body
+                | false -> false)
+        in closed;;
+
+    let define = fun name -> fun body ->
+        match Table.get(!constants,name) with
+        | Table.Found(_) -> Rejected
+        | Table.Missing -> (match type_of body with
+            | Rejected -> Rejected
+            | Accepted(t) -> (match closed_body (type_variables t Table.empty()) body with
+                | false -> Rejected
+                | true ->
+                    constants := Table.put(!constants,name,t);
+                    Accepted(Theorem(NoHypotheses,Equal(Constant(name,t),body)))));;
+
+    local fresh = fun name -> fun table ->
+        match Table.get(table,name) with Table.Missing -> true | _ -> false;;
+
+    local register_type = fun name -> fun args -> fun abs_name -> fun rep_name -> fun old -> fun predicate ->
+        let new = (match args with NoTypeArguments -> DefinedType(name) | _ -> TypeApplication(name,args)) in
+        let abs_type = Arrow(old,new) in
+        let rep_type = Arrow(new,old) in
+        let abstraction = Constant(abs_name,abs_type) in
+        let representation = Constant(rep_name,rep_type) in
+        let a = Free("a",new) in
+        let r = Free("r",old) in
+        let abs_rep = Equal(Apply(abstraction,Apply(representation,a)),a) in
+        let rep_abs = Equal(Apply(predicate,r),Equal(Apply(representation,Apply(abstraction,r)),r)) in
+        defined_types := Table.put(!defined_types,name,arity args);
+        constants := Table.put(Table.put(!constants,abs_name,abs_type),rep_name,rep_type);
+        Accepted(TypeLaws(Theorem(NoHypotheses,abs_rep),Theorem(NoHypotheses,rep_abs)));;
+
+    local type_definition_names = fun name -> fun abs_name -> fun rep_name ->
+        match fresh name (!defined_types) with
+        | false -> false
+        | true -> (match abs_name == rep_name with
+            | true -> false
+            | false -> (match fresh abs_name (!constants) with
+                | false -> false
+                | true -> fresh rep_name (!constants)));;
+
+    local parameters =
+        let rec check params = fun needed -> fun allowed ->
+            match params with
+            | NoParameters -> Accepted(NoTypeArguments)
+            | Parameter(name,rest) -> (match Table.get(needed,name) with
+                | Table.Missing -> Rejected
+                | Table.Found(_) -> (match fresh name allowed with
+                    | false -> Rejected
+                    | true -> (match check rest needed (Table.put(allowed,name,true)) with
+                        | Rejected -> Rejected
+                        | Accepted(tail) -> Accepted(TypeArgument(TypeVar(name),tail)))))
+        in check;;
+
+    local define_type_impl = fun name -> fun params -> fun abs_name -> fun rep_name -> fun witness ->
+        match witness with
+        | Theorem(NoHypotheses,Apply(predicate,_)) -> (match type_of predicate with
+            | Accepted(Arrow(old,Bool)) ->
+                (let needed = type_variables old Table.empty() in
+                 match parameters params needed Table.empty() with
+                 | Rejected -> Rejected
+                 | Accepted(args) ->
+                    (let rec allowed ts = match ts with
+                        | NoTypeArguments -> Table.empty()
+                        | TypeArgument(TypeVar(n),rest) -> Table.put(allowed rest,n,true)
+                        | _ -> Table.empty()
+                     in let names = allowed args in
+                        match supported_type names old with
+                        | false -> Rejected
+                        | true -> (match closed_body names predicate with
+                            | false -> Rejected
+                            | true -> (match type_definition_names name abs_name rep_name with
+                                | false -> Rejected
+                                | true -> register_type name args abs_name rep_name old predicate))))
+            | _ -> Rejected)
+        | _ -> Rejected;;
+
+    let define_type = fun name -> fun abs_name -> fun rep_name -> fun witness ->
+        define_type_impl name NoParameters abs_name rep_name witness;;
+    let define_type_poly = define_type_impl;;
+
+    local subset =
+        let rec included left = fun right ->
+            match left with
+            | NoHypotheses -> true
+            | Hypothesis(h,rest) -> (match contains h right with
+                | true -> included rest right
+                | false -> false)
+        in included;;
+
+    let matches = fun assumptions -> fun conclusion -> fun theorem ->
+        match theorem with
+        | Theorem(h,t) -> (match term_equal conclusion t with
+            | false -> false
+            | true -> (match subset assumptions h with
+                | true -> subset h assumptions
+                | false -> false));;
+    let conclusion = fun theorem -> match theorem with Theorem(_,term) -> term;;
+    let hypotheses = fun theorem -> match theorem with Theorem(hyps,_) -> hyps;;
+end;;

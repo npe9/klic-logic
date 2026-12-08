@@ -1,0 +1,98 @@
+% Decode MMB Polish expressions over the first-order fragment. The heap
+% assigns a save index before visiting children and fills it afterwards.
+:- module mm0_unify.
+
+theorem(Bytes, Args, Terms, Result) :- true |
+    variables(Args, 0, [], Initial),
+    decode_theorem(Initial, Bytes, Terms, Result).
+
+variables([], N, Heap, Out) :- true | Out = ok(heap(N,Heap)).
+variables([arg(S,free,[])|Rest], N, Heap, Out) :- true |
+    subst:bind(N, typed(S,var(N)), Heap, Updated),
+    Next := N + 1, variables(Rest, Next, Updated, Out).
+otherwise.
+variables(_, _, _, Out) :- true | Out = error(unsupported_binding_descriptor).
+
+decode_theorem(error(E), _, _, Out) :- true | Out = error(E).
+decode_theorem(ok(Heap), Bytes, Terms, Out) :- true |
+    expression(Bytes, Terms, Heap, Parsed), conclusion(Parsed, Terms, Out).
+
+conclusion(error(E), _, Out) :- true | Out = error(E).
+conclusion(ok(Expr,Rest,Heap), Terms, Out) :- true |
+    hypotheses(Rest, Terms, Heap, [], Parsed), theorem_result(Parsed, Expr, Out).
+
+theorem_result(error(E), _, Out) :- true | Out = error(E).
+theorem_result(ok(Hyps,Rest), Expr, Out) :- true | Out = ok(assertion(Expr,Hyps),Rest).
+
+hypotheses([0|Rest], _, _, Acc, Out) :- true | Out = ok(Acc,Rest).
+otherwise.
+hypotheses(Bytes, Terms, Heap, Acc, Out) :- true |
+    mm0_binary:command(Bytes, Read), hypothesis_command(Read, Terms, Heap, Acc, Out).
+
+hypothesis_command(ok(54,0,_,Rest), Terms, Heap, Acc, Out) :- true |
+    expression(Rest, Terms, Heap, Parsed), hypothesis(Parsed, Terms, Acc, Out).
+otherwise.
+hypothesis_command(_, _, _, _, Out) :- true | Out = error(invalid_unify_terminator).
+
+hypothesis(error(E), _, _, Out) :- true | Out = error(E).
+hypothesis(ok(Expr,Rest,Heap), Terms, Acc, Out) :- true |
+    hypotheses(Rest, Terms, Heap, [Expr|Acc], Out).
+
+expression(Bytes, Terms, Heap, Out) :- true |
+    mm0_binary:command(Bytes, Read), expression_command(Read, Terms, Heap, Out).
+
+expression_command(error(E), _, _, Out) :- true | Out = error(E).
+expression_command(ok(50,I,_,Rest), _, heap(N,Heap), Out) :- integer(I), I >= 0, I < N |
+    subst:lookup(I, Heap, Found), reference(Found, I, Rest, heap(N,Heap), Out).
+expression_command(ok(Tag,I,_,Rest), Terms, Heap, Out) :-
+    integer(I), I >= 0, Tag >= 48, Tag =< 49 |
+    subst:lookup(I, Terms, Found), application(Found, I, Tag, Rest, Terms, Heap, Out).
+otherwise.
+expression_command(ok(Tag,I,_,_), _, _, Out) :- true | Out = error(invalid_unify_command(Tag,I)).
+
+reference(none, I, _, _, Out) :- true | Out = error(cyclic_unify_reference(I)).
+reference(some(Expr), _, Rest, Heap, Out) :- true | Out = ok(Expr,Rest,Heap).
+
+application(none, I, _, _, _, _, Out) :- true | Out = error(unknown_unify_term(I)).
+application(some(term_decl(Args,arg(S,free,[]),_,_)), I, Tag, Rest, Terms, Heap, Out) :- true |
+    reserve(Tag, Heap, Mark, Next),
+    operands(Args, Rest, Terms, Next, Parsed), build(Parsed, I, S, Mark, Out).
+otherwise.
+application(_, _, _, _, _, _, Out) :- true | Out = error(unsupported_binding_descriptor).
+
+reserve(48, Heap, Mark, Out) :- true | Mark = none, Out = Heap.
+reserve(49, heap(N,Heap), Mark, Out) :- true |
+    Next := N + 1, Mark = some(N), Out = heap(Next,Heap).
+
+operands([], Rest, _, Heap, Out) :- true | Out = ok([],Rest,Heap).
+operands([arg(S,free,[])|Args], Bytes, Terms, Heap, Out) :- true |
+    expression(Bytes, Terms, Heap, Parsed), operand(Parsed, S, Args, Terms, Out).
+otherwise.
+operands(_, _, _, _, Out) :- true | Out = error(unsupported_binding_descriptor).
+
+operand(error(E), _, _, _, Out) :- true | Out = error(E).
+operand(ok(typed(S,E),Rest,Heap), S, Args, Terms, Out) :- true |
+    operands(Args, Rest, Terms, Heap, Tail), prepend(Tail, E, Out).
+otherwise.
+operand(ok(typed(T,_),_,_), S, _, _, Out) :- true | Out = error(unify_sort_mismatch(S,T)).
+
+prepend(error(E), _, Out) :- true | Out = error(E).
+prepend(ok(Args,Rest,Heap), Expr, Out) :- true | Out = ok([Expr|Args],Rest,Heap).
+
+build(error(E), _, _, _, Out) :- true | Out = error(E).
+build(ok(Args,Rest,Heap), I, S, Mark, Out) :- true |
+    Expr = typed(S,term(I,Args)), save(Mark, Expr, Heap, Updated), Out = ok(Expr,Rest,Updated).
+
+save(none, _, Heap, Out) :- true | Out = Heap.
+save(some(I), Expr, heap(N,Heap), Out) :- true |
+    subst:bind(I, Expr, Heap, Updated), Out = heap(N,Updated).
+
+definition(Bytes, Args, Terms, Out) :- true |
+    variables(Args, 0, [], Heap), definition_body(Heap, Bytes, Terms, Out).
+definition_body(error(E), _, _, Out) :- true | Out = error(E).
+definition_body(ok(Heap), Bytes, Terms, Out) :- true |
+    expression(Bytes, Terms, Heap, Parsed), finish_definition(Parsed, Out).
+finish_definition(error(E), Out) :- true | Out = error(E).
+finish_definition(ok(Expr,[0|_],_), Out) :- true | Out = ok(Expr).
+otherwise.
+finish_definition(_, Out) :- true | Out = error(invalid_unify_terminator).

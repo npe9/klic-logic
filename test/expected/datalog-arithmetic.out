@@ -1,0 +1,11 @@
+boundary(268435455).
+negative_remainder(-7).
+nested(7).
+positive_remainder(7).
+quotient(-7).
+value(-268435455).
+value(-7).
+value(7).
+value(268435455).
+value(268435456).
+value(word).

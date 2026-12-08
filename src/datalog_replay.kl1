@@ -1,0 +1,63 @@
+% Replay positive Datalog derivations in order. No fixed-point search is
+% used. accept means that Query follows from the supplied Facts and Rules.
+:- module datalog_replay.
+
+check(Facts, Rules, Trace, Query, Verdict) :- true |
+    datalog:validate_program(positive, [Query|Facts], Rules, Valid),
+    begin_replay(Valid, Facts, Rules, Trace, Query, Verdict).
+
+begin_replay(error(E), _, _, _, _, Verdict) :- true | Verdict = reject(E).
+begin_replay(ok, Facts, Rules, Trace, Query, Verdict) :- true |
+    datalog:add_facts(Facts, [], Known, _),
+    replay(Trace, Rules, Known, Query, Verdict).
+
+replay([], _, Known, f(P,Args), Verdict) :- true |
+    datalog:has_fact(Known, P, Args, Present), conclude(Present, Verdict).
+replay([step(ID,Fact,Premises)|Tail], Rules, Known, Query, Verdict) :-
+    integer(ID), ID >= 0 |
+    datalog:valid_facts([Fact|Premises], Status),
+    step_rule(Rules, ID, Rule),
+    verify_step(Status, Rule, Fact, Premises, Known, Accepted),
+    replay_next(Accepted, ID, Fact, Tail, Rules, Known, Query, Verdict).
+otherwise.
+replay(_, _, _, _, Verdict) :- true | Verdict = reject(malformed_trace).
+
+conclude(true, Verdict) :- true | Verdict = accept.
+conclude(false, Verdict) :- true | Verdict = reject(query_missing).
+
+step_rule([], _, Rule) :- true | Rule = missing.
+step_rule([R|_], 0, Rule) :- true | Rule = R.
+step_rule([_|Rs], ID, Rule) :- ID > 0 |
+    Next := ID - 1, step_rule(Rs, Next, Rule).
+
+verify_step(ok, rule(H,Pos,[],[],_), Fact, Premises, Known, Accepted) :- true |
+    match_literal(H, Fact, [], S),
+    verify_premises(S, Pos, Premises, Known, Accepted).
+otherwise.
+verify_step(_, _, _, _, _, Accepted) :- true | Accepted = false.
+
+verify_premises(fail, _, _, _, Accepted) :- true | Accepted = false.
+otherwise.
+verify_premises(_, [], [], _, Accepted) :- true | Accepted = true.
+verify_premises(S, [L|Ls], [f(P,T)|Fs], Known, Accepted) :- true |
+    datalog:has_fact(Known, P, T, Present),
+    known_premise(Present, S, L, Ls, f(P,T), Fs, Known, Accepted).
+otherwise.
+verify_premises(_, _, _, _, Accepted) :- true | Accepted = false.
+
+known_premise(false, _, _, _, _, _, _, Accepted) :- true | Accepted = false.
+known_premise(true, S, L, Ls, F, Fs, Known, Accepted) :- true |
+    match_literal(L, F, S, Next), verify_premises(Next, Ls, Fs, Known, Accepted).
+
+match_literal(L, f(P,T), S, Out) :- true |
+    datalog:lit(L, LP, Args), match_predicate(LP, P, Args, T, S, Out).
+
+match_predicate(P, P, Args, T, S, Out) :- true | subst:unify_list(Args, T, S, Out).
+otherwise.
+match_predicate(_, _, _, _, _, Out) :- true | Out = fail.
+
+replay_next(false, ID, Fact, _, _, _, _, Verdict) :- true |
+    Verdict = reject(invalid_step(ID,Fact)).
+replay_next(true, _, Fact, Tail, Rules, Known, Query, Verdict) :- true |
+    datalog:add_facts([Fact], Known, Next, _),
+    replay(Tail, Rules, Next, Query, Verdict).

@@ -1,0 +1,32 @@
+hello!
+yes
+no more (1 solutions)
+first
+second
+yes
+no more (1 solutions)
+leftright
+yes
+no more (1 solutions)
+beforeafter
+yes
+no more (1 solutions)
+negated
+yes
+no more (1 solutions)
+ab
+X = _G0, L = [a,b]
+no more (1 solutions)
+reading
+X = links(one,two)
+no more (1 solutions)
+X = _G1
+no more (1 solutions)
+no more (0 solutions)
+after_failed_read
+yes
+no more (1 solutions)
+C = 90
+no more (1 solutions)
+X = end_of_file, C = -1
+no more (1 solutions)

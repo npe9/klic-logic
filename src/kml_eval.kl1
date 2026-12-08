@@ -1,0 +1,192 @@
+% Untyped KML reference evaluator for the bootstrap AST.
+%
+% Expressions: literal(Value), var(Name), let(Name, Expr, Body),
+% lambda(Name, Body), let_rec(Name, Parameter, FunctionBody, Body),
+% apply(Function, Argument), ctor(Tag, Exprs),
+% match(Expr, Cases), ref(Expr), deref(Expr), assign(Ref, Expr),
+% raise(Expr), handle(Expr, Name, Handler), seq(Expr, Body).
+% A case arm(Pattern, Body) uses bind(Name), wildcard, literal(Value),
+% or ctor(Tag, Patterns). Pattern names are distinct within an arm.
+%
+% Results: ok(Value) | exn(Value) | error(Reason).
+% Input ASTs are ground. Literal nodes contain primitive values.
+:- module kml_eval.
+
+run(Expr, Result) :- true | eval(Expr, [], store(0,[]), _, Result).
+
+eval(literal(V), _, S, Out, Result) :- true | Out = S, evaluate_literal(V, Result).
+eval(table_op(Op,Args), Env, S, Out, Result) :- true |
+    eval_values(Args, Env, S, Next, Values),
+    resume(Values, table_apply(Op), Next, Out, Result).
+eval(text_literal(Bytes), _, S, Out, Result) :- true |
+    Out = S, kml_string:literal(Bytes, Result).
+eval(string_binary(Op,A,B), Env, S, Out, Result) :- true |
+    eval(A, Env, S, Next, V),
+    resume(V, text_right(Op,B,Env), Next, Out, Result).
+eval(exact_integer(Text), _, S, Out, Result) :- true |
+    Out = S, kml_integer:literal_value(Text, Result).
+eval(exact_binary(Op,A,B), Env, S, Out, Result) :- true |
+    eval(A, Env, S, Next, V),
+    resume(V, exact_right(Op,B,Env), Next, Out, Result).
+eval(var(Name), Env, S, Out, Result) :- true |
+    Out = S, find_binding(Env, Name, Result).
+eval(lambda(Name, Body), Env, S, Out, Result) :- true |
+    Out = S, Result = ok(closure(Name,Body,Env)).
+eval(let(Name,Expr,Body), Env, S, Out, Result) :- true |
+    eval(Expr, Env, S, Next, Value),
+    resume(Value, let_body(Name,Body,Env), Next, Out, Result).
+eval(let_rec(Name,Param,F,Body), Env, S, Out, Result) :- true |
+    Closure = recursive(Name,Param,F,Env),
+    eval(Body, [binding(Name,Closure)|Env], S, Out, Result).
+eval(seq(Expr,Body), Env, S, Out, Result) :- true |
+    eval(Expr, Env, S, Next, Value),
+    resume(Value, eval_body(Body,Env), Next, Out, Result).
+eval(apply(F,A), Env, S, Out, Result) :- true |
+    eval(F, Env, S, Next, Fn),
+    resume(Fn, argument(A,Env), Next, Out, Result).
+eval(ctor(Tag,Exprs), Env, S, Out, Result) :- true |
+    eval_values(Exprs, Env, S, Next, Values),
+    resume(Values, construct(Tag), Next, Out, Result).
+eval(match(Expr,Arms), Env, S, Out, Result) :- true |
+    eval(Expr, Env, S, Next, Value),
+    resume(Value, select_arm(Arms,Env), Next, Out, Result).
+eval(ref(Expr), Env, S, Out, Result) :- true |
+    eval(Expr, Env, S, Next, Value), resume(Value, allocate, Next, Out, Result).
+eval(deref(Expr), Env, S, Out, Result) :- true |
+    eval(Expr, Env, S, Next, Value), resume(Value, read_ref, Next, Out, Result).
+eval(assign(Ref,Expr), Env, S, Out, Result) :- true |
+    eval(Ref, Env, S, Next, Address),
+    resume(Address, assignment(Expr,Env), Next, Out, Result).
+eval(raise(Expr), Env, S, Out, Result) :- true |
+    eval(Expr, Env, S, Next, Value), resume(Value, throwing, Next, Out, Result).
+eval(handle(Expr,Name,Handler), Env, S, Out, Result) :- true |
+    eval(Expr, Env, S, Next, Value),
+    handle_result(Value, Name, Handler, Env, Next, Out, Result).
+otherwise.
+eval(Expr, _, S, Out, Result) :- true |
+    Out = S, Result = error(invalid_expression(Expr)).
+
+evaluate_literal(V, Result) :- string(V,_,8) |
+    kml_string:native_bytes(V, Bytes), Result = ok(text(Bytes)).
+otherwise.
+evaluate_literal(V, Result) :- true | Result = ok(V).
+
+find_binding([], Name, Result) :- true | Result = error(unbound(Name)).
+find_binding([binding(Name,V)|_], Name, Result) :- true | Result = ok(V).
+otherwise.
+find_binding([_|Rest], Name, Result) :- true | find_binding(Rest, Name, Result).
+
+resume(ok(V), K, S, Out, Result) :- true | continue(K, V, S, Out, Result).
+resume(exn(E), _, S, Out, Result) :- true | Out = S, Result = exn(E).
+resume(error(E), _, S, Out, Result) :- true | Out = S, Result = error(E).
+
+continue(table_apply(Op), Values, S, Out, Result) :- true |
+    Out = S, kml_table:operation(Op, Values, Result).
+continue(text_right(Op,B,Env), A, S, Out, Result) :- true |
+    eval(B, Env, S, Next, V), resume(V, text_apply(Op,A), Next, Out, Result).
+continue(text_apply(Op,A), B, S, Out, Result) :- true |
+    Out = S, kml_string:operation(Op, A, B, Result).
+continue(exact_right(Op,B,Env), A, S, Out, Result) :- true |
+    eval(B, Env, S, Next, V), resume(V, exact_apply(Op,A), Next, Out, Result).
+continue(exact_apply(Op,A), B, S, Out, Result) :- true |
+    Out = S, kml_integer:operation(Op, A, B, Result).
+continue(let_body(Name,Body,Env), V, S, Out, Result) :- true |
+    eval(Body, [binding(Name,V)|Env], S, Out, Result).
+continue(eval_body(Body,Env), _, S, Out, Result) :- true |
+    eval(Body, Env, S, Out, Result).
+continue(argument(Arg,Env), F, S, Out, Result) :- true |
+    eval(Arg, Env, S, Next, V), resume(V, invoke(F), Next, Out, Result).
+continue(invoke(F), Arg, S, Out, Result) :- true | invoke(F, Arg, S, Out, Result).
+continue(construct(Tag), Values, S, Out, Result) :- true |
+    Out = S, Result = ok(data(Tag,Values)).
+continue(select_arm(Arms,Env), V, S, Out, Result) :- true |
+    select_arm(Arms, V, Env, S, Out, Result).
+continue(values_tail(Exprs,Env), V, S, Out, Result) :- true |
+    eval_values(Exprs, Env, S, Next, Tail),
+    resume(Tail, prepend(V), Next, Out, Result).
+continue(prepend(V), Tail, S, Out, Result) :- true | Out = S, Result = ok([V|Tail]).
+continue(allocate, V, store(N,Cells), Out, Result) :- true |
+    Next := N + 1, subst:bind(N, V, Cells, Updated),
+    Out = store(Next,Updated), Result = ok(location(N)).
+continue(read_ref, Ref, S, Out, Result) :- true |
+    Out = S, cell(Ref, S, Slot), read_cell(Slot, Result).
+continue(assignment(Expr,Env), Ref, S, Out, Result) :- true |
+    eval(Expr, Env, S, Next, V), resume(V, write_ref(Ref), Next, Out, Result).
+continue(write_ref(Ref), V, S, Out, Result) :- true |
+    cell(Ref, S, Slot), write_cell(Slot, Ref, V, S, Out, Result).
+continue(throwing, V, S, Out, Result) :- true | Out = S, Result = exn(V).
+
+invoke(closure(Name,Body,Env), Arg, S, Out, Result) :- true |
+    eval(Body, [binding(Name,Arg)|Env], S, Out, Result).
+invoke(recursive(Name,Param,Body,Env), Arg, S, Out, Result) :- true |
+    Rec = recursive(Name,Param,Body,Env),
+    eval(Body, [binding(Param,Arg),binding(Name,Rec)|Env], S, Out, Result).
+otherwise.
+invoke(_, _, S, Out, Result) :- true | Out = S, Result = error(not_callable).
+
+eval_values([], _, S, Out, Result) :- true | Out = S, Result = ok([]).
+eval_values([Expr|Exprs], Env, S, Out, Result) :- true |
+    eval(Expr, Env, S, Next, Value),
+    resume(Value, values_tail(Exprs,Env), Next, Out, Result).
+
+handle_result(exn(E), Name, Handler, Env, S, Out, Result) :- true |
+    eval(Handler, [binding(Name,E)|Env], S, Out, Result).
+otherwise.
+handle_result(Value, _, _, _, S, Out, Result) :- true | Out = S, Result = Value.
+
+cell(location(N), store(Next,Cells), Slot) :- integer(N), N >= 0, N < Next |
+    subst:lookup(N, Cells, Slot).
+otherwise.
+cell(_, _, Slot) :- true | Slot = none.
+
+read_cell(some(V), Result) :- true | Result = ok(V).
+read_cell(none, Result) :- true | Result = error(invalid_reference).
+
+write_cell(some(_), location(N), V, store(Next,Cells), Out, Result) :- true |
+    subst:bind(N, V, Cells, Updated), Out = store(Next,Updated), Result = ok(unit).
+write_cell(none, _, _, S, Out, Result) :- true |
+    Out = S, Result = error(invalid_reference).
+
+select_arm([], _, _, S, Out, Result) :- true |
+    Out = S, Result = error(match_failure).
+select_arm([arm(Pat,Body)|Arms], V, Env, S, Out, Result) :- true |
+    match_pattern(Pat, V, Env, Match),
+    select_result(Match, Body, Arms, V, Env, S, Out, Result).
+
+select_result(found(Env), Body, _, _, _, S, Out, Result) :- true |
+    eval(Body, Env, S, Out, Result).
+select_result(mismatch, _, Arms, V, Env, S, Out, Result) :- true |
+    select_arm(Arms, V, Env, S, Out, Result).
+
+match_pattern(wildcard, _, Env, Match) :- true | Match = found(Env).
+match_pattern(bind(Name), V, Env, Match) :- true | Match = found([binding(Name,V)|Env]).
+match_pattern(literal(X), text(Bytes), Env, Match) :- string(X,_,8) |
+    kml_string:native_bytes(X, Pattern), match_text(Pattern, Bytes, Env, Match).
+otherwise.
+match_pattern(literal(X), V, Env, Match) :- compare(X,V,C), C =:= 0 |
+    Match = found(Env).
+match_pattern(text_literal(Pattern), text(Bytes), Env, Match) :- true |
+    match_text(Pattern, Bytes, Env, Match).
+match_pattern(exact_integer(Text), exact(Value), Env, Match) :- true |
+    kml_integer:parse(Text, Parsed), match_exact(Parsed, Value, Env, Match).
+match_pattern(ctor(Tag,Pats), data(Tag,Values), Env, Match) :- true |
+    match_fields(Pats, Values, Env, Match).
+otherwise.
+match_pattern(_, _, _, Match) :- true | Match = mismatch.
+
+match_text(Bytes, Bytes, Env, Match) :- true | Match = found(Env).
+otherwise.
+match_text(_, _, _, Match) :- true | Match = mismatch.
+
+match_exact(ok(Value), Value, Env, Match) :- true | Match = found(Env).
+otherwise.
+match_exact(_, _, _, Match) :- true | Match = mismatch.
+
+match_fields([], [], Env, Match) :- true | Match = found(Env).
+match_fields([P|Ps], [V|Vs], Env, Match) :- true |
+    match_pattern(P, V, Env, First), remaining_fields(First, Ps, Vs, Match).
+otherwise.
+match_fields(_, _, _, Match) :- true | Match = mismatch.
+
+remaining_fields(found(Env), Ps, Vs, Match) :- true | match_fields(Ps, Vs, Env, Match).
+remaining_fields(mismatch, _, _, Match) :- true | Match = mismatch.

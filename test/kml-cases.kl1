@@ -1,0 +1,94 @@
+:- module kml_cases.
+
+expression(effects, Expr, Expected) :- true |
+    Expected = ok(data(results,[data(pair,[2,1]),
+                                data(caught,['needs quoting',7]),first,-2,
+                                data(pair,[unit,8])])),
+    Expr = ctor(results, [
+        let(make, lambda(x, lambda(y, ctor(pair,[var(x),var(y)]))),
+            let(partial, apply(var(make), literal(1)),
+                match(apply(var(partial), literal(2)),
+                    [arm(ctor(pair,[literal(0),wildcard]), literal(wrong)),
+                     arm(ctor(pair,[bind(a),bind(b)]), ctor(pair,[var(b),var(a)]))]))),
+        let(cell, ref(literal(0)),
+            handle(seq(assign(var(cell), literal(7)),
+                       seq(raise(literal('needs quoting')),
+                           assign(var(cell), literal(9)))),
+                   e, ctor(caught,[var(e),deref(var(cell))]))),
+        handle(apply(raise(literal(first)), raise(literal(second))), e, var(e)),
+        let_rec(last, xs,
+                match(var(xs), [arm(ctor(cons,[bind(x),ctor(nil,[])]), var(x)),
+                                arm(ctor(cons,[wildcard,bind(rest)]),
+                                    apply(var(last), var(rest)))]),
+                apply(var(last), ctor(cons,[literal(-1),
+                     ctor(cons,[literal(-2),ctor(nil,[])])]))),
+        let(cell, ref(literal(0)),
+            ctor(pair,[assign(var(cell),literal(8)),deref(var(cell))]))
+    ]).
+expression(failed_match, Expr, Expected) :- true |
+    Expr = match(ctor(a,[]),[arm(ctor(b,[]),literal(wrong))]),
+    Expected = error(match_failure).
+expression(uncaught, Expr, Expected) :- true |
+    Expr = seq(raise(literal(first)),raise(literal(second))),
+    Expected = exn(first).
+
+
+expression(checked_refs, Expr, Expected) :- true |
+    Expr = let(id, lambda(x,var(x)),
+               let(cell, ref(apply(var(id),literal(7))),
+                   seq(apply(var(id),literal(true)),
+                       seq(assign(var(cell),literal(8)),deref(var(cell)))))),
+    Expected = ok(8).
+
+expression(checked_exceptions, Expr, Expected) :- true |
+    Expr = let(cell,ref(literal(0)),
+               handle(handle(seq(assign(var(cell),literal(9)),
+                                 raise(ctor(exception,[literal(stop)]))),
+                             caught, raise(var(caught))),
+                      outer, deref(var(cell)))),
+    Expected = ok(9).
+
+expression(checked_datatypes, Expr, Expected) :- true |
+    Expr = let(empty,ctor(nil,[]),
+               match(ctor(cons,[literal(11),var(empty)]),
+                     [arm(ctor(cons,[bind(x),wildcard]),var(x)),
+                      arm(ctor(nil,[]),literal(0))])),
+    Expected = ok(11).
+
+expression(optimized, Expr, Expected) :- true |
+    Expr = seq(handle(raise(literal(stop)), e, var(e)),
+               seq(apply(lambda(x,var(x)),literal(1)),literal(2))),
+    Expected = ok(2).
+expression(unbound_before_sequence, Expr, Expected) :- true |
+    Expr = seq(var(missing),literal(2)),
+    Expected = error(unbound(missing)).
+
+expression(checked_exact, Expr, Expected) :- true |
+    Expr = exact_binary(add,
+               exact_binary(multiply, exact_integer("999999999999999999999999999"),
+                                      exact_integer("-2")),
+               exact_integer("1")),
+    Expected = ok(exact(integer(negative,[997,999,999,999,999,999,999,999,999,1]))).
+
+expression(checked_exact_patterns, Expr, Expected) :- true |
+    Expr = match(exact_integer("-123456789012345678901234567890"),
+                 [arm(exact_integer("0"),literal(wrong)),
+                  arm(exact_integer("-000123456789012345678901234567890"),literal(matched)),
+                  arm(wildcard,literal(wrong))]),
+    Expected = ok(matched).
+
+expression(checked_strings, Expr, Expected) :- true |
+    Expr = let(s, string_binary(concat,literal("ab"),text_literal([0,255])),
+               match(var(s), [arm(text_literal([97,98,0,255]),var(s)),
+                              arm(wildcard,literal("unexpected"))])),
+    Expected = ok(text([97,98,0,255])).
+
+expression(checked_tables, Expr, Expected) :- true |
+    Expr = let(empty,table_op(empty,[]),
+               let(first,table_op(put,[var(empty),literal("k"),literal(true)]),
+                   let(second,table_op(remove,[var(first),literal("k")]),
+                       match(table_op(get,[var(second),literal("k")]),
+                             [arm(ctor(table_lookup(missing),[]),
+                                  table_op(get,[var(first),literal("k")])),
+                              arm(ctor(table_lookup(found),[wildcard]),ctor(table_lookup(missing),[]))])))),
+    Expected = ok(data(table_lookup(found),[true])).

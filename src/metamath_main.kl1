@@ -1,0 +1,18 @@
+% Verify a Metamath database on standard input or from a named file.
+:- module main.
+
+main :- true |
+    klicio:klicio([stdout(normal(Out)),stderr(normal(Err))]),
+    unix:argv(Args), input(Args, Result), report(Result, Out, Err).
+
+input([], Result) :- true |
+    klicio:klicio([stdin(normal(In))]), metamath_files:stdin(In, Result).
+input([File], Result) :- true | metamath_files:file(File, Result).
+otherwise.
+input(_, Result) :- true | Result = error(usage("metamath [database.mm]")).
+
+report(ok(N), Out, Err) :- true | Err = [], Out = [puttq(verified(N)),nl,fflush(_)].
+report(error(E), Out, Err) :- true |
+    Out = [], Err = [puttq(E),nl,fflush(Done)], stop(Done).
+
+stop(Done) :- wait(Done) | unix:exit(1).

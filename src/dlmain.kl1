@@ -1,0 +1,82 @@
+% dlmain.kl1 -- stdin: Datalog program (facts, rules, `?- Goal.' queries).
+% Prints the answers to the queries, or the whole sorted model if there are none.
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In)), stdout(normal(Out))]),
+    In = [addop('?-',fx,1200)|In1],
+    read_all(In1, Facts, Rules, Qs),
+    datalog:strata(Rules, Strata),
+    run(Strata, Facts, Qs, Out).
+
+read_all(In, Fs, Rs, Qs) :- true | In = [getwt(R)|In1], item(R, In1, Fs, Rs, Qs).
+
+item(normal(end_of_file), In, Fs, Rs, Qs) :- true | In = [], Fs = [], Rs = [], Qs = [].
+item(normal(functor(T)), In, Fs, Rs, Qs) :- functor(T, '?-', 1), arg(1, T, G) |
+    term:import(G, Goal, _, Names),
+    Qs = [q(Goal,Names)|Qs1], read_all(In, Fs, Rs, Qs1).
+otherwise.
+item(normal(W), In, Fs, Rs, Qs) :- true |
+    term:import(W, T, NV, _),
+    datalog:compile(T, NV, Rule),
+    sink(Rule, Fs, Rs, Fs1, Rs1),
+    read_all(In, Fs1, Rs1, Qs).
+
+% a body-less clause is a fact
+sink(rule(H,[],[],[],_), Fs, Rs, Fs1, Rs1) :- true |
+    datalog:lit(H, P, Args), Fs = [f(P,Args)|Fs1], Rs = Rs1.
+otherwise.
+sink(Rule, Fs, Rs, Fs1, Rs1) :- true | Rs = [Rule|Rs1], Fs = Fs1.
+
+run(error(E), _, _, Out) :- true |
+    text("error: ", Out, O1), functor(E, F, _), term:show(a(F), O1, O2), O2 = [nl,fflush(_)].
+run(ok(Strata), Facts, Qs, Out) :- true |
+    datalog:evaluate(Strata, Facts, Full),
+    datalog:all_facts(Full, All), datalog:sort_facts(All, Sorted),
+    report(Qs, Sorted, Out).
+
+report([], Sorted, Out) :- true | model(Sorted, Out, [fflush(_)]).
+otherwise.
+report(Qs, Sorted, Out) :- true | queries(Qs, Sorted, Out, [fflush(_)]).
+
+model([], O0, O) :- true | O0 = O.
+model([f(P,T)|R], O0, O) :- true |
+    term:show(s(P,T), O0, O1), O1 = [putc(46),nl|O2], model(R, O2, O).
+
+queries([], _, O0, O) :- true | O0 = O.
+queries([q(G,Names)|Qs], Sorted, O0, O) :- true |
+    reverse_names(Names, [], Ns),
+    datalog:lit(G, P, Args),
+    text("?- ", O0, O1), term:show(G, O1, O2), O2 = [nl|O3],
+    matches(Sorted, P, Args, Ns, 0, N, O3, O4),
+    text("   ", O4, O5), term:int(N, O5, O6), text(" answer(s)", O6, O7), O7 = [nl|O8],
+    queries(Qs, Sorted, O8, O).
+
+matches([], _, _, _, N0, N, O0, O) :- true | N = N0, O0 = O.
+matches([f(P,T)|R], P, Args, Ns, N0, N, O0, O) :- true |
+    subst:unify_list(Args, T, [], S),
+    answer(S, Ns, N0, N1, O0, O1),
+    matches(R, P, Args, Ns, N1, N, O1, O).
+otherwise.
+matches([_|R], P, Args, Ns, N0, N, O0, O) :- true | matches(R, P, Args, Ns, N0, N, O0, O).
+
+answer(fail, _, N0, N, O0, O) :- true | N = N0, O0 = O.
+otherwise.
+answer(S, Ns, N0, N, O0, O) :- true |
+    N := N0 + 1,
+    text("   ", O0, O1), bindings(Ns, 0, S, O1, O2), O2 = [nl|O].
+
+bindings([], I, _, O0, O) :- I =:= 0 | text("yes", O0, O).
+bindings([], I, _, O0, O) :- I > 0 | O0 = O.
+bindings([name(Str,K)|Ns], I, S, O0, O) :- true |
+    sep(I, O0, O1), term:text(Str, O1, O2), text(" = ", O2, O3),
+    subst:resolve(v(K), S, V), term:show(V, O3, O4),
+    I1 := I + 1, bindings(Ns, I1, S, O4, O).
+
+sep(0, O0, O) :- true | O0 = O.
+sep(I, O0, O) :- I > 0 | text(", ", O0, O).
+
+reverse_names([], A, R) :- true | R = A.
+reverse_names([N|Ns], A, R) :- true | reverse_names(Ns, [N|A], R).
+
+text(S, O0, O) :- true | term:text(S, O0, O).

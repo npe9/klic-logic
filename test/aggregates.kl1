@@ -1,0 +1,49 @@
+:- module main.
+
+main :- true |
+    Facts = [f(groups,[a(a)]), f(groups,[a(b)]), f(groups,[a(c),a(extra)]),
+             f(source,[a(a),i(-2)]), f(source,[a(a),i(4)]),
+             f(copy,[a(a),i(4)]), f(source,[a(absent),i(7)]),
+             f(rows,[a(a),i(13),a(extra)])],
+    Rows = rule(s(rows,[v(0),v(1)]),[s(source,[v(0),v(1)])],[],[],2),
+    Copy = rule(s(rows,[v(0),v(1)]),[s(copy,[v(0),v(1)])],[],[],2),
+    Small = rule(s(small,[v(0)]),[s(groups,[v(0)])],[s(total,[v(0),i(2)])],[],1),
+    Confirm = rule(s(confirm,[v(0)]),[s(total,[v(0),i(2)])],[],[],1),
+    Specs = [aggregate(sum,total,groups,rows,1),
+             aggregate(count,cardinality,groups,rows,1),
+             aggregate(min,lowest,groups,rows,1),
+             aggregate(max,highest,groups,rows,1),
+             aggregate(count,checked,confirm,rows,1)],
+    datalog:evaluate_aggregated(Facts, [Small,Confirm,Rows,Copy], Specs, Result),
+    datalog:evaluate_aggregated(Facts,
+        [rule(s(rows,[v(0),v(1)]),[s(total,[v(0),v(1)])],[],[],2)],
+        [aggregate(sum,total,groups,rows,1)], Cycle),
+    datalog:evaluate_aggregated([f(g,[]),f(r,[i(268435455)]),f(r,[i(1)])], [],
+        [aggregate(sum,total,g,r,0)], Overflow),
+    datalog:evaluate_aggregated([f(g,[]),f(r,[a(word)])], [],
+        [aggregate(sum,total,g,r,0)], BadValue),
+    datalog:evaluate_aggregated([], [], [aggregate(unknown,total,g,r,1)], BadOp),
+    check(Result, Cycle, Overflow, BadValue, BadOp).
+
+check(ok(Model), error(unstratifiable), error(aggregate_error(sum,total,[],overflow)),
+      error(aggregate_error(sum,total,[],invalid_value)), error(invalid_aggregate(_))) :- true |
+    datalog:relation(Model, total, Sum),
+    datalog:relation(Model, cardinality, Counts),
+    datalog:relation(Model, lowest, Min),
+    datalog:relation(Model, highest, Max),
+    datalog:relation(Model, small, Small),
+    datalog:relation(Model, checked, Checked),
+    compare_results(Sum, Counts, Min, Max, Small, Checked).
+otherwise.
+check(_, _, _, _, _) :- true | report("FAIL datalog-aggregates").
+
+compare_results([f(total,[a(a),i(2)]),f(total,[a(b),i(0)])],
+                [f(cardinality,[a(a),i(2)]),f(cardinality,[a(b),i(0)])],
+                [f(lowest,[a(a),i(-2)])], [f(highest,[a(a),i(4)])],
+                [f(small,[a(b)])], [f(checked,[a(a),i(2)])]) :- true |
+    report("ok   datalog-aggregates").
+otherwise.
+compare_results(_, _, _, _, _, _) :- true | report("FAIL datalog-aggregates").
+
+report(Text) :- true |
+    klicio:klicio([stdout(normal(Out))]), term:text(Text, Out, [nl,fflush(_)]).

@@ -1,0 +1,28 @@
+% identities
+rewrite(plus(A,0), A).
+rewrite(times(A,1), A).
+rewrite(times(A,0), 0).
+rewrite(times(A,plus(B,C)), plus(times(A,B),times(A,C))).
+% AC of + and *
+rewrite(plus(A,B), plus(B,A)).
+rewrite(times(A,B), times(B,A)).
+rewrite(plus(A,plus(B,C)), plus(plus(A,B),C)).
+rewrite(plus(plus(A,B),C), plus(A,plus(B,C))).
+
+term(plus(times(x,1), 0)).
+run(3).
+extract(plus(times(x,1), 0)).
+check(plus(times(x,1), 0), x).
+check(x, y).
+
+term(plus(a,plus(b,c))).
+run(3).
+check(plus(a,plus(b,c)), plus(plus(c,b),a)).
+stats.
+
+% congruence closure via rebuild: a = b  =>  f(a) = f(b), g(f(a)) = g(f(b))
+term(g(f(a))). term(g(f(b))).
+check(g(f(a)), g(f(b))).
+union(a, b).
+check(g(f(a)), g(f(b))).
+extract(g(f(b))).

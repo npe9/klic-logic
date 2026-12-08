@@ -1,0 +1,51 @@
+:- module main.
+
+main :- true |
+    Rules = [rule([s(watch,[v(0)])], [], eq(v(0),a(ready)), add([s(seen,[v(0)])])),
+             rule([], [s(watch,[v(0)])], eq(v(0),a(blocked)), fail)],
+    chr_logic:new([s(watch,[v(7)])], Rules, State),
+    chr_logic:run(State, 10, Waiting, Before),
+    chr_logic:bind(v(8), a(ready), State, Unrelated),
+    run_bound(Unrelated, Unchanged, NoWake),
+    chr_logic:bind(v(7), a(ready), State, Ready),
+    run_bound(Ready, Done, Fired),
+    run_again(Done, Again, Repeated),
+    chr_logic:bind(v(7), a(blocked), State, Blocked),
+    run_bound(Blocked, Failed, FailureTrace),
+    examples(Examples),
+    check(Waiting, Before, Unchanged, NoWake, Done, Fired, Again, Repeated, Failed, FailureTrace, Examples).
+
+examples(OK) :- true |
+    Edge = rule([s(edge,[v(0),v(1)]),s(edge,[v(1),v(2)])],[],true,
+                add([s(edge,[v(0),v(2)])])),
+    chr_logic:new([s(edge,[a(a),a(b)]),s(edge,[a(b),a(c)])], [Edge], Graph),
+    chr_logic:run(Graph, 3, Closure, EdgeTrace),
+    Clash = rule([], [s(lower,[v(0),v(1)]),s(upper,[v(0),v(2)])], lt(v(2),v(1)), fail),
+    chr_logic:new([s(lower,[a(a),v(7)]),s(upper,[a(a),i(3)])], [Clash], Bounds),
+    chr_logic:bind(v(7), i(5), Bounds, Impossible),
+    run_bound(Impossible, Proof, BoundsTrace),
+    chr_logic:new([], [rule([a(a)],[],ground(v(1)),fail)], UnsafeGuard),
+    chr_logic:new([], [rule([a(a)],[],true,add([v(1)]))], UnsafeBody),
+    compare_examples(Closure, EdgeTrace, Proof, BoundsTrace, UnsafeGuard, UnsafeBody, OK).
+
+compare_examples(quiescent(state(_, [item(0,_),item(1,_),item(2,s(edge,[a(a),a(c)]))],
+                                 _,3,_)), [fired(0,[0,1],[])],
+                 contradiction(_), [fired(0,[],[0,1])],
+                 error(invalid_rules), error(invalid_rules), OK) :- true | OK = true.
+otherwise.
+compare_examples(_, _, _, _, _, _, OK) :- true | OK = false.
+
+run_bound(ok(State), Result, Trace) :- true | chr_logic:run(State, 10, Result, Trace).
+run_again(quiescent(State), Result, Trace) :- true | chr_logic:run(State, 10, Result, Trace).
+
+check(quiescent(state(_, [item(0,s(watch,[v(7)]))],[],1,[])), [],
+      quiescent(_), [],
+      quiescent(state(_, [item(0,s(watch,[v(7)])),item(1,s(seen,[a(ready)]))],
+                       [fired(0,[0],[])],2,_)), [fired(0,[0],[])],
+      quiescent(_), [], contradiction(_), [fired(1,[],[0])], true) :- true |
+    report("ok   chr-logic").
+otherwise.
+check(_, _, _, _, _, _, _, _, _, _, _) :- true | report("FAIL chr-logic").
+
+report(Text) :- true |
+    klicio:klicio([stdout(normal(Out))]), term:text(Text, Out, [nl,fflush(_)]).

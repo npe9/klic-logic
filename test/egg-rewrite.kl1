@@ -1,0 +1,48 @@
+:- module main.
+
+main :- true |
+    Input = s(wrap,[s(pair,[a(a),a(b)])]),
+    A = rewrite(s(pair,[v(0),v(1)]),s(pair,[v(1),v(0)])),
+    B = rewrite(s(wrap,[s(pair,[a(b),v(0)])]),v(0)),
+    Rules = [A,B],
+    egg_tables:new([], New), seed(New, Input, State),
+    egg_rewrite:run(Rules, 0, State, Zero),
+    egg_rewrite:run(Rules, 1, State, First),
+    egg_rewrite:run(Rules, 8, State, Final),
+    egg_rewrite:run([rewrite(a(a),v(7))], 8, State, Invalid),
+    egraph:new(E), egraph:add_term(Input, E, Initial, _),
+    Reference = [rw(s(pair,[v(0),v(1)]),s(pair,[v(1),v(0)])),
+                 rw(s(wrap,[s(pair,[a(b),v(0)])]),v(0))],
+    reference(8, Reference, Initial, Prototype),
+    compare_graphs(Zero, First, Final, Invalid, Prototype, Input).
+
+seed(ok(S), Input, State) :- true | egg_tables:add_term(Input, S, State, _).
+
+reference(0, _, Graph, Out) :- true | Out = Graph.
+reference(N, Rules, Graph, Out) :- N > 0 |
+    egraph:step(Rules, Graph, Next, _),
+    Left := N - 1, reference(Left, Rules, Next, Out).
+
+compare_graphs(limit(_), limit(tables(_,First,_,_)), saturated(tables(_,Final,_,_)),
+               error(invalid_rewrite), Prototype, Input) :- true |
+    egraph:same_class(Input, a(a), First, _, Before),
+    egraph:same_class(Input, a(a), Final, _, ActualEqual),
+    egraph:same_class(Input, a(a), Prototype, _, ReferenceEqual),
+    egraph:same_class(Input, a(b), Final, _, ActualDifferent),
+    egraph:same_class(Input, a(b), Prototype, _, ReferenceDifferent),
+    egraph:extract(Input, Final, _, ActualBest),
+    egraph:extract(Input, Prototype, _, ReferenceBest),
+    report(Before, ActualEqual, ReferenceEqual, ActualDifferent,
+           ReferenceDifferent, ActualBest, ReferenceBest).
+otherwise.
+compare_graphs(_, _, _, _, _, _) :- true | print_result("FAIL egg-rewrite status").
+
+report(false, true, true, false, false, a(a), a(a)) :- true |
+    print_result("ok   egg-rewrite").
+otherwise.
+report(A,B,C,D,E,F,G) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("FAIL egg-rewrite verdict", Out, [nl,puttq(result(A,B,C,D,E,F,G)),nl,fflush(_)]).
+
+print_result(Text) :- true |
+    klicio:klicio([stdout(normal(Out))]), term:text(Text, Out, [nl,fflush(_)]).

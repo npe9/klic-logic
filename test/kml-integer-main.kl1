@@ -1,0 +1,21 @@
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In)),stdout(normal(Out))]),
+    In = [gett(Cases)], cases(Cases, Out, [fflush(_)]).
+
+cases([], Out, Tail) :- true | Out = Tail.
+cases([pair(A,B)|Rest], Out, Tail) :- true |
+    kml_integer:parse(A, X), kml_integer:parse(B, Y),
+    calculate(X, Y, Answer),
+    Out = [puttq(Answer),nl|Next], cases(Rest, Next, Tail).
+
+calculate(ok(A), ok(B), Out) :- true |
+    kml_integer:add_exact(A, B, Sum), kml_integer:subtract_exact(A, B, Difference),
+    kml_integer:multiply_exact(A, B, Product), kml_integer:compare_exact(A, B, Order),
+    kml_integer:format_exact(A, AN), kml_integer:format_exact(B, BN),
+    kml_integer:format_exact(Sum, SN), kml_integer:format_exact(Difference, DN),
+    kml_integer:format_exact(Product, PN),
+    Out = answer(AN,BN,SN,DN,PN,Order).
+otherwise.
+calculate(_, _, Out) :- true | Out = invalid.

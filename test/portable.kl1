@@ -1,0 +1,19 @@
+% Portable semantic smoke test. The main succeeds only if the arithmetic guard,
+% suspended producer and stream consumer agree on the expected values.
+:- module main.
+
+main :- true |
+    produce(Input, Stream),
+    consume(Stream, 0, Sum),
+    Input = 6,
+    verify(Sum).
+
+produce(N, Stream) :- integer(N), N > 0 |
+    Next := N / 2, Stream = [N,Next|Tail], produce(0, Tail).
+produce(0, Stream) :- true | Stream = [].
+
+consume([], Acc, Sum) :- true | Sum = Acc.
+consume([Value|Tail], Acc, Sum) :- true |
+    Next := Acc + Value, consume(Tail, Next, Sum).
+
+verify(9) :- true | true.

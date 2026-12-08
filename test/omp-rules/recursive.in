@@ -1,0 +1,5 @@
+derive(
+ [fact(edge,[a,b]),fact(edge,[b,c]),fact(edge,[a,b]),fact(edge,[c,d]),fact(other,[a])],
+ [rule(literal(path,[var(x),var(y)]),[literal(edge,[var(x),var(y)])],[]),
+  rule(literal(path,[var(x),var(y)]),[literal(edge,[var(x),var(z)]),literal(path,[var(z),var(y)])],[]),
+  rule(literal(allowed,[var(x)]),[literal(path,[var(x),value(d)])],[literal(other,[var(x)])])], 4).

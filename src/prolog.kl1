@@ -1,0 +1,692 @@
+% prolog.kl1 -- a Prolog engine in KL1 (committed choice, no backtracking).
+%
+% KL1 has no backtracking and no metacall with failure, so Prolog's search
+% is made explicit:
+%
+%   * the continuation is a list of goals   g(Term, CutBarrier)
+%   * the choicepoint stack is a *persistent list* of alternatives
+%         alt(Goals, Subst)                  disjunction branch
+%         try(Clauses, Args, Goals, Subst)   remaining clauses of a call
+%         catch_more(...)                  remaining protected answers
+%   * a cut barrier is simply the choicepoint stack at call time, so `!'
+%     is `CPs := CutBarrier' -- no trail, no markers
+%   * bindings live in a persistent trie (subst.kl1), so a choicepoint
+%     costs nothing to save
+%   * \+, ->, call/1 and findall/3 run a *nested* run/6, which returns
+%     yes(Subst,CPs,N) | no(N) | error(E) | raised(Ball,N); that gives exact once-semantics
+%
+% run/6 is one deterministic KL1 process per query.  The driver at the
+% bottom turns it into a demand-driven stream of solutions: a solution is
+% only searched for when the consumer sends next(Answer).
+%
+% Databases built by add_clause/4 contain indexed/6 entries. Legacy pred/3
+% entries remain valid for callers that supply their own clause lists.
+
+:- module prolog.
+
+%% ---------------------------------------------------------------- driver
+% solutions(+Goal, +Template, +N0, +DB, ?Requests)
+% Requests: next(A) or stop. A is sol(ResolvedTemplate), no, error(E),
+% uncaught(Ball), or io(Action,Ack,More). The client services an I/O event
+% and continues reading More as part of the same next/1 request.
+solutions(Goal, Tmpl, N0, DB, Reqs) :- true |
+    solutions_mode(unchecked, Goal, Tmpl, N0, DB, Reqs).
+
+% Select the unification policy for an entire solution stream, including
+% clause heads, nested searches and resumed alternatives.
+solutions_mode(Mode, Goal, Tmpl, N0, DB, Reqs) :- true |
+    drive(Reqs, start, q(Goal,Tmpl), N0, context(Mode,DB)).
+
+% The CHR store is part of the same persistent branch state as bindings.
+% Each wakeup has its own transition limit. Use checked unification so
+% store terms remain finite.
+solutions_chr(Goal, Tmpl, N, DB, Rules, Budget, Reqs) :-
+    integer(Budget), Budget >= 0 |
+    chr_logic:new([], Rules, Store),
+    chr_initial(Store, Budget, Initial),
+    drive(Reqs, start(Initial), q(Goal,Tmpl), N, context(checked,DB)).
+otherwise.
+solutions_chr(Goal, Tmpl, N, DB, _, _, Reqs) :- true |
+    drive(Reqs, start(error(invalid_chr_limit)), q(Goal,Tmpl), N, context(checked,DB)).
+
+chr_initial(error(E), _, Initial) :- true | Initial = error(E).
+chr_initial(state(R,Rows,H,Next,S), Budget, Initial) :- true |
+    Initial = chr_env(S,state(R,Rows,H,Next,S),Budget,clean).
+
+query_unify(context(Mode,_), A, B, S, Out) :- true |
+    subst:unify_mode(Mode, A, B, S, Out).
+otherwise.
+query_unify(_, A, B, S, Out) :- true | subst:unify(A, B, S, Out).
+
+query_unify_list(context(Mode,_), A, B, S, Out) :- true |
+    subst:unify_list_mode(Mode, A, B, S, Out).
+otherwise.
+query_unify_list(_, A, B, S, Out) :- true | subst:unify_list(A, B, S, Out).
+
+query_lookup(context(_,DB), F, Ar, Args, S, Cs) :- true |
+    lookup_pred(DB, F, Ar, Args, S, Cs).
+otherwise.
+query_lookup(DB, F, Ar, Args, S, Cs) :- true | lookup_pred(DB, F, Ar, Args, S, Cs).
+
+drive([], _, _, _, _) :- true | true.
+drive([stop|_], _, _, _, _) :- true | true.
+drive([next(A)|R], start, Q, N, DB) :- true |
+    Q = q(Goal,_),
+    run([g(Goal,[])], [], [], N, DB, Res),
+    reply(Res, A, R, Q, DB).
+drive([next(A)|R], start(error(E)), Q, N, DB) :- true |
+    reply(error(chr(E,N)), A, R, Q, DB).
+drive([next(A)|R], start(chr_env(S,C,B,D)), Q, N, DB) :- true |
+    Q = q(Goal,_),
+    run([g(Goal,[])], chr_env(S,C,B,D), [], N, DB, Res),
+    reply(Res, A, R, Q, DB).
+drive([next(A)|R], more(CPs,N), Q, _, DB) :- true |
+    backtrack(CPs, N, DB, Res),
+    reply(Res, A, R, Q, DB).
+drive([next(A)|R], finished, Q, N, DB) :- true |
+    A = no, drive(R, finished, Q, N, DB).
+
+reply(yes(S,CPs,N), A, R, Q, DB) :- true |
+    Q = q(_,Tmpl),
+    subst:resolve_list(Tmpl, S, T1), A = sol(T1),
+    drive(R, more(CPs,N), Q, N, DB).
+reply(no(N), A, R, Q, DB) :- true |
+    A = no, drive(R, finished, Q, N, DB).
+reply(error(E), A, R, Q, DB) :- true |
+    A = error(E), drive(R, finished, Q, 0, DB).
+
+reply(raised(Ball,_), A, R, Q, DB) :- true |
+    A = uncaught(Ball), drive(R, finished, Q, 0, DB).
+
+reply(io(Action,Ack,Result), A, R, Q, DB) :- true |
+    A = io(Action,Ack,Next), reply(Result, Next, R, Q, DB).
+
+%% ---------------------------------------------------------------- machine
+run(Gs, chr_env(S,state(R,Rows,H,Next,_),Budget,dirty), CPs, N, DB, Res) :- true |
+    chr_logic:run(state(R,Rows,H,Next,S), Budget, Result, _),
+    after_chr(Result, Budget, Gs, CPs, N, DB, Res).
+otherwise.
+run([], S, CPs, N, _, Res) :- true | Res = yes(S,CPs,N).
+run([g(compiled_body(Goals),CB)|Gs], S, CPs, N, DB, Res) :- true |
+    prepend_compiled_goals(Goals, CB, Gs, Next),
+    run(Next, S, CPs, N, DB, Res).
+otherwise.
+run([g(T,CB)|Gs], S, CPs, N, DB, Res) :- true |
+    subst:walk(T, S, T1),
+    step(T1, CB, Gs, S, CPs, N, DB, Res).
+
+after_chr(quiescent(state(R,Rows,H,Next,S)), Budget, Gs, CPs, N, DB, Res) :- true |
+    Store = state(R,Rows,H,Next,S),
+    run(Gs, chr_env(S,Store,Budget,clean), CPs, N, DB, Res).
+after_chr(contradiction(_), _, _, CPs, N, DB, Res) :- true |
+    backtrack(CPs, N, DB, Res).
+after_chr(limit(_), _, _, _, N, _, Res) :- true | Res = error(chr(step_limit,N)).
+
+prepend_compiled_goals([], _, Gs, Out) :- true | Out = Gs.
+prepend_compiled_goals([G|Rest], CB, Gs, Out) :- true |
+    Out = [g(G,CB)|Tail], prepend_compiled_goals(Rest, CB, Gs, Tail).
+
+% ---- control
+step(v(_), _, _, _, _, N, _, Res) :- true | Res = error(instantiation(N)).
+step(a(true), _, Gs, S, CPs, N, DB, Res) :- true | run(Gs, S, CPs, N, DB, Res).
+step(a('!'), CB, Gs, S, _, N, DB, Res) :- true | run(Gs, S, CB, N, DB, Res).
+step(a(fail), _, _, _, CPs, N, DB, Res) :- true | backtrack(CPs, N, DB, Res).
+step(a(false), _, _, _, CPs, N, DB, Res) :- true | backtrack(CPs, N, DB, Res).
+step(s(',',[A,B]), CB, Gs, S, CPs, N, DB, Res) :- true |
+    run([g(A,CB),g(B,CB)|Gs], S, CPs, N, DB, Res).
+step(s(';',[C,E]), CB, Gs, S, CPs, N, DB, Res) :- true |
+    subst:walk(C, S, C1), disj(C1, E, CB, Gs, S, CPs, N, DB, Res).
+step(s('->',[If,Then]), CB, Gs, S, CPs, N, DB, Res) :- true |
+    run([g(If,[])], S, [], N, DB, R1),
+    ite(R1, Then, a(fail), CB, Gs, S, CPs, DB, Res).
+step(s('\\+',[G]), _, Gs, S, CPs, N, DB, Res) :- true |
+    run([g(G,[])], S, [], N, DB, R1),
+    naf(R1, Gs, S, CPs, DB, Res).
+step(s(call,[G]), _, Gs, S, CPs, N, DB, Res) :- true |
+    run([g(G,CPs)|Gs], S, CPs, N, DB, Res).
+step(s(findall,[T,G,L]), _, Gs, S, CPs, N, DB, Res) :- true |
+    run([g(G,[])], S, [], N, DB, R1),
+    fa_collect(R1, T, [], L, Gs, S, CPs, DB, Res).
+
+step(s(throw,[T]), _, _, S, _, N, _, Res) :- true |
+    subst:resolve(T, S, Ball), throw_ball(Ball, N, Res).
+step(s(catch,[G,Pattern,Handler]), _, Gs, S, CPs, N, DB, Res) :- true |
+    run([g(G,[])], S, [], N, DB, Protected),
+    caught_result(Protected, Pattern, Handler, Gs, S, CPs, DB, Res).
+
+% I/O is performed by the pull-stream client. It replies before search
+% continues, so effects survive failure without being replayed.
+step(s(asserta,[T]), _, Gs, S, CPs, N, DB, Res) :- true |
+    assert_goal(front, T, Gs, S, CPs, N, DB, Res).
+step(s(assertz,[T]), _, Gs, S, CPs, N, DB, Res) :- true |
+    assert_goal(back, T, Gs, S, CPs, N, DB, Res).
+step(s(retract,[T]), _, Gs, S, CPs, N, DB, Res) :- true |
+    retract_goal(T, Gs, S, CPs, N, DB, Res).
+
+step(s(write,[T]), _, Gs, S, CPs, N, DB, Res) :- true |
+    subst:resolve(T, S, Value),
+    write_effect(write(Value), Gs, S, CPs, N, DB, Res).
+step(a(nl), _, Gs, S, CPs, N, DB, Res) :- true |
+    write_effect(nl, Gs, S, CPs, N, DB, Res).
+step(s(put_code,[T]), _, Gs, S, CPs, N, DB, Res) :- true |
+    subst:walk(T, S, Code), put_code_effect(Code, Gs, S, CPs, N, DB, Res).
+step(s(read,[T]), _, Gs, S, CPs, N, DB, Res) :- true |
+    Res = io(read,Ack,Next), read_result(Ack, T, Gs, S, CPs, N, DB, Next).
+step(s(get_code,[T]), _, Gs, S, CPs, N, DB, Res) :- true |
+    Res = io(get_code,Ack,Next), read_result(Ack, T, Gs, S, CPs, N, DB, Next).
+
+step(s(chr_post,[T]), _, Gs, S, CPs, N, DB, Res) :- true |
+    post_constraint(T, Gs, S, CPs, N, DB, Res).
+step(s(chr_constraints,[T]), _, Gs, S, CPs, N, DB, Res) :- true |
+    chr_constraints(T, Gs, S, CPs, N, DB, Res).
+
+% ---- unification and tests
+step(s('=',[X,Y]), _, Gs, S, CPs, N, DB, Res) :- true |
+    query_unify(DB, X, Y, S, S1), cont(S1, Gs, CPs, N, DB, Res).
+step(s(unify_with_occurs_check,[X,Y]), _, Gs, S, CPs, N, DB, Res) :- true |
+    subst:unify_checked(X, Y, S, S1), cont(S1, Gs, CPs, N, DB, Res).
+step(s('\\=',[X,Y]), _, Gs, S, CPs, N, DB, Res) :- true |
+    query_unify(DB, X, Y, S, S1), cont_not(S1, Gs, S, CPs, N, DB, Res).
+step(s('==',[X,Y]), _, Gs, S, CPs, N, DB, Res) :- true |
+    subst:resolve(X, S, X1), subst:resolve(Y, S, Y1),
+    teq(X1, Y1, Gs, S, CPs, N, DB, Res).
+step(s(var,[X]), _, Gs, S, CPs, N, DB, Res) :- true |
+    subst:walk(X, S, X1), is_var(X1, Gs, S, CPs, N, DB, Res).
+step(s(nonvar,[X]), _, Gs, S, CPs, N, DB, Res) :- true |
+    subst:walk(X, S, X1), is_nonvar(X1, Gs, S, CPs, N, DB, Res).
+
+step(s(float,[X]), _, Gs, S, CPs, N, DB, Res) :- true |
+    subst:walk(X, S, Value), scalar_test(float, Value, Ok),
+    cmp3(Ok, Gs, S, CPs, N, DB, Res).
+step(s(integer,[X]), _, Gs, S, CPs, N, DB, Res) :- true |
+    subst:walk(X, S, Value), scalar_test(integer, Value, Ok),
+    cmp3(Ok, Gs, S, CPs, N, DB, Res).
+step(s(number,[X]), _, Gs, S, CPs, N, DB, Res) :- true |
+    subst:walk(X, S, Value), scalar_test(number, Value, Ok),
+    cmp3(Ok, Gs, S, CPs, N, DB, Res).
+step(s(string,[X]), _, Gs, S, CPs, N, DB, Res) :- true |
+    subst:walk(X, S, Value), scalar_test(string, Value, Ok),
+    cmp3(Ok, Gs, S, CPs, N, DB, Res).
+
+% ---- arithmetic
+step(s(is,[X,E]), _, Gs, S, CPs, N, DB, Res) :- true |
+    eval(E, S, V), is_bind(V, X, Gs, S, CPs, N, DB, Res).
+step(s('<',[X,Y]), _, Gs, S, CPs, N, DB, Res) :- true | cmp('<', X, Y, Gs, S, CPs, N, DB, Res).
+step(s('>',[X,Y]), _, Gs, S, CPs, N, DB, Res) :- true | cmp('>', X, Y, Gs, S, CPs, N, DB, Res).
+step(s('=<',[X,Y]), _, Gs, S, CPs, N, DB, Res) :- true | cmp('=<', X, Y, Gs, S, CPs, N, DB, Res).
+step(s('>=',[X,Y]), _, Gs, S, CPs, N, DB, Res) :- true | cmp('>=', X, Y, Gs, S, CPs, N, DB, Res).
+step(s('=:=',[X,Y]), _, Gs, S, CPs, N, DB, Res) :- true | cmp('=:=', X, Y, Gs, S, CPs, N, DB, Res).
+step(s('=\\=',[X,Y]), _, Gs, S, CPs, N, DB, Res) :- true | cmp('=\\=', X, Y, Gs, S, CPs, N, DB, Res).
+
+% ---- user predicates
+otherwise.
+step(s(F,As), _, Gs, S, CPs, N, DB, Res) :- true |
+    length(As, 0, Ar), enter_call(DB, F, Ar, As, Gs, S, CPs, N, Res).
+step(a(F), _, Gs, S, CPs, N, DB, Res) :- true |
+    enter_call(DB, F, 0, [], Gs, S, CPs, N, Res).
+otherwise.
+step(_, _, _, _, CPs, N, DB, Res) :- true | backtrack(CPs, N, DB, Res).
+
+post_constraint(T, Gs, chr_env(S,Store,Budget,_), CPs, N, DB, Res) :- true |
+    subst:resolve(T, S, Value),
+    chr_logic:valid_term(Value, collect, [], _, Valid),
+    checked_post(Valid, Value, Store, Budget, Gs, S, CPs, N, DB, Res).
+otherwise.
+post_constraint(_, _, _, _, N, _, Res) :- true | Res = error(chr(unavailable,N)).
+
+checked_post(true, T, Store, Budget, Gs, S, CPs, N, DB, Res) :- true |
+    chr_logic:post([T], Store, Posted),
+    run(Gs, chr_env(S,Posted,Budget,dirty), CPs, N, DB, Res).
+checked_post(false, _, _, _, _, _, _, N, _, Res) :- true |
+    Res = error(chr(invalid_constraint,N)).
+
+chr_constraints(T, Gs, chr_env(S,state(R,Rows,H,Next,Old),Budget,Dirty), CPs, N, DB, Res) :-
+    true |
+    constraints_list(Rows, Values), list_term(Values, List),
+    Env = chr_env(S,state(R,Rows,H,Next,Old),Budget,Dirty),
+    query_unify(DB, T, List, Env, Bound), cont(Bound, Gs, CPs, N, DB, Res).
+otherwise.
+chr_constraints(_, _, _, _, N, _, Res) :- true | Res = error(chr(unavailable,N)).
+
+constraints_list([], Values) :- true | Values = [].
+constraints_list([item(_,T)|Rows], Values) :- true |
+    Values = [T|Rest], constraints_list(Rows, Rest).
+
+enter_call(context(Mode,live), F, Ar, Args, Gs, S, CPs, N, Res) :- true |
+    Res = io(clauses(F,Ar,Args,S),Ack,Next),
+    enter_snapshot(Ack, Args, Gs, S, CPs, N, context(Mode,live), Next).
+otherwise.
+enter_call(DB, F, Ar, Args, Gs, S, CPs, N, Res) :- true |
+    query_lookup(DB, F, Ar, Args, S, Cs), try(Cs, Args, Gs, S, CPs, N, DB, Res).
+
+enter_snapshot(snapshot(Cs), Args, Gs, S, CPs, N, DB, Res) :- true |
+    try(Cs, Args, Gs, S, CPs, N, DB, Res).
+enter_snapshot(error(E), _, _, _, _, N, _, Res) :- true | Res = error(table_error(E,N)).
+
+%% ---------------------------------------------------------------- backtrack
+backtrack([], N, _, Res) :- true | Res = no(N).
+backtrack([alt(Gs,S)|CPs], N, DB, Res) :- true | run(Gs, S, CPs, N, DB, Res).
+backtrack([try(Cs,As,Gs,S)|CPs], N, DB, Res) :- true |
+    try(Cs, As, Gs, S, CPs, N, DB, Res).
+
+backtrack([catch_more(Inner,Pattern,Handler,Gs,S)|CPs], N, DB, Res) :- true |
+    backtrack(Inner, N, DB, Protected),
+    caught_result(Protected, Pattern, Handler, Gs, S, CPs, DB, Res).
+
+backtrack([retract_more(Entries,Pattern,Gs,S)|CPs], N, DB, Res) :- true |
+    retract_search(Entries, Pattern, Gs, S, CPs, N, DB, Res).
+
+throw_ball(v(_), N, Res) :- true | Res = error(instantiation(N)).
+otherwise.
+throw_ball(Ball, N, Res) :- true | Res = raised(Ball,N).
+
+caught_result(yes(S,Inner,N), Pattern, Handler, Gs, Saved, CPs, DB, Res) :- true |
+    catch_choice(Inner, Pattern, Handler, Gs, Saved, CPs, More),
+    run(Gs, S, More, N, DB, Res).
+caught_result(no(N), _, _, _, _, CPs, DB, Res) :- true | backtrack(CPs, N, DB, Res).
+caught_result(error(E), _, _, _, _, _, _, Res) :- true | Res = error(E).
+caught_result(raised(Ball,N), Pattern, Handler, Gs, Saved, CPs, DB, Res) :- true |
+    copy_ball(Ball, [], _, N, Next, Copy),
+    query_unify(DB, Pattern, Copy, Saved, Matched),
+    handle_ball(Matched, Copy, Handler, Gs, CPs, Next, DB, Res).
+
+caught_result(io(Action,Ack,Next), Pattern, Handler, Gs, Saved, CPs, DB, Res) :- true |
+    Res = io(Action,Ack,More),
+    caught_result(Next, Pattern, Handler, Gs, Saved, CPs, DB, More).
+
+write_effect(Action, Gs, S, CPs, N, DB, Res) :- true |
+    Res = io(Action,Ack,Next), write_result(Ack, Gs, S, CPs, N, DB, Next).
+
+write_result(ok, Gs, S, CPs, N, DB, Res) :- true | run(Gs, S, CPs, N, DB, Res).
+write_result(error(E), _, _, _, N, _, Res) :- true | Res = error(io_error(E,N)).
+
+put_code_effect(i(Code), Gs, S, CPs, N, DB, Res) :- integer(Code), Code >= 0, Code =< 255 |
+    write_effect(put_code(Code), Gs, S, CPs, N, DB, Res).
+otherwise.
+put_code_effect(_, _, _, _, N, _, Res) :- true | Res = error(invalid_code(N)).
+
+read_result(wrapped(W), T, Gs, S, CPs, N, DB, Res) :- true |
+    term:import(W, Raw, Vars, _), term:rename(Raw, N, Value), Next := N + Vars,
+    query_unify(DB, T, Value, S, Bound), cont(Bound, Gs, CPs, Next, DB, Res).
+read_result(code(Code), T, Gs, S, CPs, N, DB, Res) :- true |
+    query_unify(DB, T, i(Code), S, Bound), cont(Bound, Gs, CPs, N, DB, Res).
+read_result(error(E), _, _, _, _, N, _, Res) :- true | Res = error(io_error(E,N)).
+
+catch_choice([], _, _, _, _, CPs, Out) :- true | Out = CPs.
+catch_choice([C|Cs], Pattern, Handler, Gs, Saved, CPs, Out) :- true |
+    Out = [catch_more([C|Cs],Pattern,Handler,Gs,Saved)|CPs].
+
+handle_ball(fail, Copy, _, _, _, N, _, Res) :- true | Res = raised(Copy,N).
+otherwise.
+handle_ball(S, _, Handler, Gs, CPs, N, DB, Res) :- true |
+    run([g(Handler,CPs)|Gs], S, CPs, N, DB, Res).
+
+% The exception keeps values from the throw site. Copy still-free variables
+% before matching against the restored catch-entry substitution.
+copy_ball(v(ID), Seen, Out, N, Next, Copy) :- true |
+    subst:lookup(ID, Seen, Existing), copy_variable(Existing, ID, Seen, Out, N, Next, Copy).
+copy_ball(s(F,Args), Seen, Out, N, Next, Copy) :- true |
+    Copy = s(F,Values), copy_ball_args(Args, Seen, Out, N, Next, Values).
+otherwise.
+copy_ball(T, Seen, Out, N, Next, Copy) :- true | Copy = T, Out = Seen, Next = N.
+
+copy_variable(some(K), _, Seen, Out, N, Next, Copy) :- true |
+    Copy = v(K), Out = Seen, Next = N.
+copy_variable(none, ID, Seen, Out, N, Next, Copy) :- true |
+    Copy = v(N), Next := N + 1, subst:bind(ID, N, Seen, Out).
+
+copy_ball_args([], Seen, Out, N, Next, Values) :- true |
+    Out = Seen, Next = N, Values = [].
+copy_ball_args([A|As], Seen, Out, N, Next, Values) :- true |
+    Values = [V|Vs], copy_ball(A, Seen, Mid, N, Local, V),
+    copy_ball_args(As, Mid, Out, Local, Next, Vs).
+
+cont(fail, _, CPs, N, DB, Res) :- true | backtrack(CPs, N, DB, Res).
+otherwise.
+cont(S1, Gs, CPs, N, DB, Res) :- true | run(Gs, S1, CPs, N, DB, Res).
+
+cont_not(fail, Gs, S, CPs, N, DB, Res) :- true | run(Gs, S, CPs, N, DB, Res).
+otherwise.
+cont_not(_, _, _, CPs, N, DB, Res) :- true | backtrack(CPs, N, DB, Res).
+
+%% ---------------------------------------------------------------- clauses
+% try(+Clauses, +GoalArgs, +Continuation, +S, +CPs, +N, +DB, -Res)
+try([], _, _, _, CPs, N, DB, Res) :- true | backtrack(CPs, N, DB, Res).
+try([cl(NV,H,B)|Cs], As, Gs, S, CPs, N, DB, Res) :- true |
+    term:rename(H, N, H1), term:rename(B, N, B1), N1 := N + NV,
+    head_args(H1, HAs),
+    query_unify_list(DB, As, HAs, S, S1),
+    entered(S1, Cs, As, B1, Gs, S, CPs, N1, DB, Res).
+
+try([compiled(Matcher,_)|Cs], As, Gs, S, CPs, N, DB, Res) :- true |
+    query_mode(DB, Mode),
+    generic:call(Matcher, As, S, N, Mode, S1, Body, Next),
+    entered(S1, Cs, As, Body, Gs, S, CPs, Next, DB, Res).
+
+query_mode(context(Mode,_), Out) :- true | Out = Mode.
+otherwise.
+query_mode(_, Out) :- true | Out = unchecked.
+
+entered(fail, Cs, As, _, Gs, S, CPs, N, DB, Res) :- true |
+    try(Cs, As, Gs, S, CPs, N, DB, Res).
+otherwise.
+entered(S1, [], _, B, Gs, _, CPs, N, DB, Res) :- true |
+    run([g(B,CPs)|Gs], S1, CPs, N, DB, Res).
+entered(S1, [C|Cs], As, B, Gs, S, CPs, N, DB, Res) :- true |
+    run([g(B,CPs)|Gs], S1, [try([C|Cs],As,Gs,S)|CPs], N, DB, Res).
+
+head_args(s(_,As), HAs) :- true | HAs = As.
+otherwise.
+head_args(_, HAs) :- true | HAs = [].
+
+lookup_pred([], _, _, _, _, Cs) :- true | Cs = [].
+lookup_pred([pred(F,Ar,Cs0)|_], F, Ar, _, _, Cs) :- true | Cs = Cs0.
+lookup_pred([indexed(F,Ar,_,All,Wild,Index)|_], F, Ar, Args, S, Cs) :- true |
+    call_key(Args, S, Key), indexed_clauses(Key, All, Wild, Index, Cs).
+otherwise.
+lookup_pred([_|R], F, Ar, Args, S, Cs) :- true | lookup_pred(R, F, Ar, Args, S, Cs).
+
+call_key([], _, Key) :- true | Key = any.
+call_key([A|_], S, Key) :- true | subst:walk(A, S, Value), first_key(Value, Key).
+
+% Compound arguments index on the outer functor, so nested variables need
+% no special treatment. Hash collisions are filtered by ordinary unification.
+first_key(a(A), Key) :- true | key_hash(a(A), Key).
+first_key(i(I), Key) :- true | key_hash(i(I), Key).
+first_key(str(Text), Key) :- true | key_hash(str(Text), Key).
+first_key(s(F,_), Key) :- true | key_hash(s(F,[]), Key).
+otherwise.
+first_key(_, Key) :- true | Key = any.
+
+key_hash(Value, Key) :- hash(Value, H) | Key := H mod 65536.
+
+indexed_clauses(any, All, _, _, Cs) :- true | reverse_clauses(All, [], Cs).
+indexed_clauses(Key, _, Wild, Index, Cs) :- integer(Key) |
+    subst:lookup(Key, Index, Slot), index_slot(Slot, Matches),
+    merge_clauses(Matches, Wild, [], Cs).
+
+index_slot(none, Rows) :- true | Rows = [].
+index_slot(some(Rows), Out) :- true | Out = Rows.
+
+% Both lists are newest first. Accumulating them restores source order.
+merge_clauses([], Wild, Acc, Cs) :- true | reverse_clauses(Wild, Acc, Cs).
+merge_clauses([M|Ms], [], Acc, Cs) :- true | reverse_clauses([M|Ms], Acc, Cs).
+merge_clauses([entry(I,C)|Ms], [entry(J,D)|Ws], Acc, Cs) :- I > J |
+    merge_clauses(Ms, [entry(J,D)|Ws], [C|Acc], Cs).
+merge_clauses([entry(I,C)|Ms], [entry(J,D)|Ws], Acc, Cs) :- I < J |
+    merge_clauses([entry(I,C)|Ms], Ws, [D|Acc], Cs).
+
+reverse_clauses([], Acc, Cs) :- true | Cs = Acc.
+reverse_clauses([entry(_,C)|Rows], Acc, Cs) :- true |
+    reverse_clauses(Rows, [C|Acc], Cs).
+
+length([], A, N) :- true | N = A.
+length([_|R], A, N) :- true | A1 := A + 1, length(R, A1, N).
+
+%% ---------------------------------------------------------------- control helpers
+disj(s('->',[If,Then]), E, CB, Gs, S, CPs, N, DB, Res) :- true |
+    run([g(If,[])], S, [], N, DB, R1),
+    ite(R1, Then, E, CB, Gs, S, CPs, DB, Res).
+otherwise.
+disj(C, E, CB, Gs, S, CPs, N, DB, Res) :- true |
+    run([g(C,CB)|Gs], S, [alt([g(E,CB)|Gs],S)|CPs], N, DB, Res).
+
+ite(yes(S1,_,N1), Then, _, CB, Gs, _, CPs, DB, Res) :- true |
+    run([g(Then,CB)|Gs], S1, CPs, N1, DB, Res).
+ite(no(N1), _, E, CB, Gs, S, CPs, DB, Res) :- true |
+    run([g(E,CB)|Gs], S, CPs, N1, DB, Res).
+ite(error(E), _, _, _, _, _, _, _, Res) :- true | Res = error(E).
+ite(raised(Ball,N), _, _, _, _, _, _, _, Res) :- true | Res = raised(Ball,N).
+ite(io(Action,Ack,Next), T, E, CB, Gs, S, CPs, DB, Res) :- true |
+    Res = io(Action,Ack,More), ite(Next, T, E, CB, Gs, S, CPs, DB, More).
+
+naf(yes(_,_,N1), _, _, CPs, DB, Res) :- true | backtrack(CPs, N1, DB, Res).
+naf(no(N1), Gs, S, CPs, DB, Res) :- true | run(Gs, S, CPs, N1, DB, Res).
+naf(error(E), _, _, _, _, Res) :- true | Res = error(E).
+naf(raised(Ball,N), _, _, _, _, Res) :- true | Res = raised(Ball,N).
+naf(io(Action,Ack,Next), Gs, S, CPs, DB, Res) :- true |
+    Res = io(Action,Ack,More), naf(Next, Gs, S, CPs, DB, More).
+
+fa_collect(yes(S1,Inner,N1), T, Acc, L, Gs, S, CPs, DB, Res) :- true |
+    subst:resolve(T, S1, Item), backtrack(Inner, N1, DB, Next),
+    fa_collect(Next, T, [Item|Acc], L, Gs, S, CPs, DB, Res).
+fa_collect(no(N), _, Acc, L, Gs, S, CPs, DB, Res) :- true |
+    rev(Acc, [], Items), list_term(Items, LT),
+    query_unify(DB, L, LT, S, S1), cont(S1, Gs, CPs, N, DB, Res).
+fa_collect(error(E), _, _, _, _, _, _, _, Res) :- true | Res = error(E).
+fa_collect(raised(Ball,N), _, _, _, _, _, _, _, Res) :- true | Res = raised(Ball,N).
+fa_collect(io(Action,Ack,Next), T, Acc, L, Gs, S, CPs, DB, Res) :- true |
+    Res = io(Action,Ack,More), fa_collect(Next, T, Acc, L, Gs, S, CPs, DB, More).
+
+list_term([], T) :- true | T = a([]).
+list_term([X|R], T) :- true | T = s('.',[X,T1]), list_term(R, T1).
+
+rev([], A, R) :- true | R = A.
+rev([X|Xs], A, R) :- true | rev(Xs, [X|A], R).
+
+teq(X, Y, Gs, S, CPs, N, DB, Res) :- compare(X, Y, C), C =:= 0 |
+    run(Gs, S, CPs, N, DB, Res).
+otherwise.
+teq(_, _, _, _, CPs, N, DB, Res) :- true | backtrack(CPs, N, DB, Res).
+
+is_var(v(_), Gs, S, CPs, N, DB, Res) :- true | run(Gs, S, CPs, N, DB, Res).
+otherwise.
+is_var(_, _, _, CPs, N, DB, Res) :- true | backtrack(CPs, N, DB, Res).
+is_nonvar(v(_), _, _, CPs, N, DB, Res) :- true | backtrack(CPs, N, DB, Res).
+otherwise.
+is_nonvar(_, Gs, S, CPs, N, DB, Res) :- true | run(Gs, S, CPs, N, DB, Res).
+
+scalar_test(float, fl(_), Ok) :- true | Ok = true.
+scalar_test(integer, i(_), Ok) :- true | Ok = true.
+scalar_test(number, fl(_), Ok) :- true | Ok = true.
+scalar_test(number, i(_), Ok) :- true | Ok = true.
+scalar_test(string, str(_), Ok) :- true | Ok = true.
+otherwise.
+scalar_test(_, _, Ok) :- true | Ok = false.
+
+%% ---------------------------------------------------------------- arithmetic
+% eval(+Term, +S, -Value): native integer, native float, or err.
+eval(T, S, R) :- true | subst:walk(T, S, W), ev(W, S, R).
+
+ev(i(N), _, R) :- true | R = N.
+ev(fl(F), _, R) :- true | finite_float(F, R).
+ev(s('+',[A,B]), S, R) :- true | eval(A, S, X), eval(B, S, Y), ar('+', X, Y, R).
+ev(s('-',[A,B]), S, R) :- true | eval(A, S, X), eval(B, S, Y), ar('-', X, Y, R).
+ev(s('*',[A,B]), S, R) :- true | eval(A, S, X), eval(B, S, Y), ar('*', X, Y, R).
+ev(s('/',[A,B]), S, R) :- true | eval(A, S, X), eval(B, S, Y), ar('/', X, Y, R).
+ev(s('//',[A,B]), S, R) :- true | eval(A, S, X), eval(B, S, Y), ar('//', X, Y, R).
+ev(s(mod,[A,B]), S, R) :- true | eval(A, S, X), eval(B, S, Y), ar(mod, X, Y, R).
+ev(s('-',[A]), S, R) :- true | eval(A, S, X), ar('-', 0, X, R).
+otherwise.
+ev(_, _, R) :- true | R = err.
+
+ar('+', X, Y, R) :- integer(X), integer(Y) | R := X + Y.
+ar('-', X, Y, R) :- integer(X), integer(Y) | R := X - Y.
+ar('*', X, Y, R) :- integer(X), integer(Y) | R := X * Y.
+ar('//', X, Y, R) :- integer(X), integer(Y), Y =\= 0 | R := X / Y.
+ar(mod, X, Y, R) :- integer(X), integer(Y), Y =\= 0 | R := X mod Y.
+ar('/', X, Y, R) :- true | promotable(X, A), promotable(Y, B), float_ar('/', A, B, R).
+otherwise.
+ar(Op, X, Y, R) :- true |
+    promotable(X, A), promotable(Y, B), float_ar(Op, A, B, R).
+
+promotable(V, R) :- integer(V) | generic:new(float, F, V), R = value(F).
+promotable(V, R) :- generic:float(V) | R = value(V).
+otherwise.
+promotable(_, R) :- true | R = err.
+
+float_ar('+', value(A), value(B), R) :- true | V $:= A + B, finite_float(V, R).
+float_ar('-', value(A), value(B), R) :- true | V $:= A - B, finite_float(V, R).
+float_ar('*', value(A), value(B), R) :- true | V $:= A * B, finite_float(V, R).
+float_ar('/', value(A), value(B), R) :- B $=\= 0.0 | V $:= A / B, finite_float(V, R).
+otherwise.
+float_ar(_, _, _, R) :- true | R = err.
+
+% Infinity minus itself and NaN minus itself both produce NaN.
+finite_float(V, R) :- true | D $:= V - V, finite_difference(D, V, R).
+
+finite_difference(D, V, R) :- D $=:= 0.0 | R = V.
+otherwise.
+finite_difference(_, _, R) :- true | R = err.
+
+is_bind(V, X, Gs, S, CPs, N, DB, Res) :- integer(V) |
+    query_unify(DB, X, i(V), S, S1), cont(S1, Gs, CPs, N, DB, Res).
+is_bind(V, X, Gs, S, CPs, N, DB, Res) :- generic:float(V) |
+    query_unify(DB, X, fl(V), S, S1), cont(S1, Gs, CPs, N, DB, Res).
+otherwise.
+is_bind(_, _, _, _, _, N, _, Res) :- true | Res = error(arithmetic(N)).
+
+cmp(Op, X, Y, Gs, S, CPs, N, DB, Res) :- true |
+    eval(X, S, VX), eval(Y, S, VY),
+    cmp2(Op, VX, VY, Gs, S, CPs, N, DB, Res).
+
+cmp2(Op, VX, VY, Gs, S, CPs, N, DB, Res) :- integer(VX), integer(VY) |
+    rel(Op, VX, VY, Ok),
+    cmp3(Ok, Gs, S, CPs, N, DB, Res).
+otherwise.
+cmp2(Op, VX, VY, Gs, S, CPs, N, DB, Res) :- true |
+    promotable(VX, A), promotable(VY, B),
+    compare_promoted(A, B, Op, Gs, S, CPs, N, DB, Res).
+
+compare_promoted(value(A), value(B), Op, Gs, S, CPs, N, DB, Res) :- true |
+    float_rel(Op, A, B, Ok), cmp3(Ok, Gs, S, CPs, N, DB, Res).
+otherwise.
+compare_promoted(_, _, _, _, _, _, N, _, Res) :- true | Res = error(arithmetic(N)).
+
+float_rel('<', A, B, Ok) :- A $< B | Ok = true.
+float_rel('>', A, B, Ok) :- A $> B | Ok = true.
+float_rel('=<', A, B, Ok) :- A $=< B | Ok = true.
+float_rel('>=', A, B, Ok) :- A $>= B | Ok = true.
+float_rel('=:=', A, B, Ok) :- A $=:= B | Ok = true.
+float_rel('=\\=', A, B, Ok) :- A $=\= B | Ok = true.
+otherwise.
+float_rel(_, _, _, Ok) :- true | Ok = false.
+
+rel('<', X, Y, Ok) :- X < Y | Ok = true.
+rel('>', X, Y, Ok) :- X > Y | Ok = true.
+rel('=<', X, Y, Ok) :- X =< Y | Ok = true.
+rel('>=', X, Y, Ok) :- X >= Y | Ok = true.
+rel('=:=', X, Y, Ok) :- X =:= Y | Ok = true.
+rel('=\\=', X, Y, Ok) :- X =\= Y | Ok = true.
+otherwise.
+rel(_, _, _, Ok) :- true | Ok = false.
+
+cmp3(true, Gs, S, CPs, N, DB, Res) :- true | run(Gs, S, CPs, N, DB, Res).
+cmp3(false, _, _, CPs, N, DB, Res) :- true | backtrack(CPs, N, DB, Res).
+
+%% ---------------------------------------------------------------- database
+% add_clause(+Term, +NVars, +DB0, -DB)
+add_clause(s(':-',[H,B]), NV, DB0, DB) :- true | store(H, B, NV, DB0, DB).
+otherwise.
+add_clause(H, NV, DB0, DB) :- true | store(H, a(true), NV, DB0, DB).
+
+store(H, B, NV, DB0, DB) :- true |
+    head_key(H, F, Ar),
+    append_clause(DB0, F, Ar, cl(NV,H,B), DB).
+
+head_key(s(F,As), F1, Ar) :- true | F1 = F, length(As, 0, Ar).
+head_key(a(F), F1, Ar) :- true | F1 = F, Ar = 0.
+
+append_clause([], F, Ar, C, DB) :- true |
+    DB = [indexed(F,Ar,1,[entry(0,C)],Wild,Index)],
+    index_clause(C, 0, [], [], Wild, Index).
+append_clause([indexed(F,Ar,N,All,Wild,Index)|R], F, Ar, C, DB) :- true |
+    Next := N + 1,
+    DB = [indexed(F,Ar,Next,[entry(N,C)|All],Wild1,Index1)|R],
+    index_clause(C, N, Wild, Index, Wild1, Index1).
+append_clause([pred(F,Ar,Cs)|R], F, Ar, C, DB) :- true |
+    app(Cs, [C], Cs1), DB = [pred(F,Ar,Cs1)|R].
+otherwise.
+append_clause([P|R], F, Ar, C, DB) :- true |
+    DB = [P|DB1], append_clause(R, F, Ar, C, DB1).
+
+index_clause(C, N, Wild, Index, Wild1, Index1) :- true |
+    source_clause(C, Source), Source = cl(_,H,_), head_args(H, Args), call_key(Args, [], Key),
+    insert_clause(Key, entry(N,C), Wild, Index, Wild1, Index1).
+
+insert_clause(any, Row, Wild, Index, Wild1, Index1) :- true |
+    Wild1 = [Row|Wild], Index1 = Index.
+insert_clause(Key, Row, Wild, Index, Wild1, Index1) :- integer(Key) |
+    Wild1 = Wild, subst:lookup(Key, Index, Slot), index_slot(Slot, Rows),
+    subst:bind(Key, [Row|Rows], Index, Index1).
+
+app([], Y, Z) :- true | Z = Y.
+app([X|Xs], Y, Z) :- true | Z = [X|Z1], app(Xs, Y, Z1).
+
+%% ---------------------------------------------------------------- dynamic goals
+assert_goal(Position, T, Gs, S, CPs, N, context(Mode,live), Res) :- true |
+    subst:resolve(T, S, Value), copy_ball(Value, [], _, 0, NV, Stored),
+    Res = io(assert_clause(Position,Stored,NV),Ack,Next),
+    mutation_result(Ack, Gs, S, CPs, N, context(Mode,live), Next).
+otherwise.
+assert_goal(_, _, _, _, _, N, _, Res) :- true | Res = error(dynamic_unavailable(N)).
+
+mutation_result(ok, Gs, S, CPs, N, DB, Res) :- true | run(Gs, S, CPs, N, DB, Res).
+mutation_result(error(Reason), _, _, _, N, _, Res) :- true |
+    Res = error(dynamic_error(Reason,N)).
+
+retract_goal(T, Gs, S, CPs, N, context(Mode,live), Res) :- true |
+    subst:walk(T, S, Pattern), clause_head(Pattern, Head), subst:walk(Head, S, Value),
+    callable_key(Value, Key), retract_query(Key, Pattern, Gs, S, CPs, N, context(Mode,live), Res).
+otherwise.
+retract_goal(_, _, _, _, N, _, Res) :- true | Res = error(dynamic_unavailable(N)).
+
+retract_query(invalid, _, _, _, _, N, _, Res) :- true | Res = error(invalid_clause(N)).
+retract_query(key(F,A), Pattern, Gs, S, CPs, N, DB, Res) :- true |
+    Res = io(retract_snapshot(F,A),Ack,Next),
+    retract_snapshot(Ack, Pattern, Gs, S, CPs, N, DB, Next).
+
+retract_snapshot(error(Reason), _, _, _, _, N, _, Res) :- true |
+    Res = error(dynamic_error(Reason,N)).
+retract_snapshot(snapshot(Entries), Pattern, Gs, S, CPs, N, DB, Res) :- true |
+    retract_search(Entries, Pattern, Gs, S, CPs, N, DB, Res).
+
+retract_search([], _, _, _, CPs, N, DB, Res) :- true |
+    backtrack(CPs, N, DB, Res).
+retract_search([stored(ID,NV,Clause)|Rest], P, Gs, S, CPs, N, DB, Res) :- true |
+    term:rename(Clause, N, Fresh), Next := N + NV,
+    retract_match(P, Fresh, S, DB, Matched),
+    retract_choice(Matched, ID, Rest, P, Gs, S, CPs, Next, DB, Res).
+
+retract_match(s(':-',[H,B]), Clause, S, DB, Matched) :- true |
+    clause_parts(Clause, CH, CB), query_unify(DB, s(':-',[H,B]), s(':-',[CH,CB]), S, Matched).
+otherwise.
+retract_match(_, s(':-',[_H,_B]), _, _, Matched) :- true | Matched = fail.
+otherwise.
+retract_match(P, Clause, S, DB, Matched) :- true | query_unify(DB, P, Clause, S, Matched).
+
+retract_choice(fail, _, Rest, P, Gs, S, CPs, N, DB, Res) :- true |
+    retract_search(Rest, P, Gs, S, CPs, N, DB, Res).
+otherwise.
+retract_choice(Matched, ID, Rest, P, Gs, S, CPs, N, DB, Res) :- true |
+    Res = io(remove_clause(ID),Ack,Next),
+    retract_removed(Ack, Matched, Rest, P, Gs, S, CPs, N, DB, Next).
+
+retract_removed(removed, Matched, Rest, P, Gs, S, CPs, N, DB, Res) :- true |
+    retract_choicepoint(Rest, P, Gs, S, CPs, More),
+    run(Gs, Matched, More, N, DB, Res).
+retract_removed(missing, _, Rest, P, Gs, S, CPs, N, DB, Res) :- true |
+    retract_search(Rest, P, Gs, S, CPs, N, DB, Res).
+
+retract_choicepoint([], _, _, _, CPs, More) :- true | More = CPs.
+retract_choicepoint([C|Cs], P, Gs, S, CPs, More) :- true |
+    More = [retract_more([C|Cs],P,Gs,S)|CPs].
+
+clause_head(Term, H) :- true | clause_parts(Term, H, _).
+
+clause_parts(s(':-',[H,B]), Head, Body) :- true | Head = H, Body = B.
+otherwise.
+clause_parts(H, Head, Body) :- true | Head = H, Body = a(true).
+
+callable_key(a(F), Key) :- true | Key = key(F,0).
+callable_key(s(F,Args), Key) :- true | length(Args, 0, Ar), Key = key(F,Ar).
+otherwise.
+callable_key(_, Key) :- true | Key = invalid.
+
+source_clause(cl(N,H,B), Out) :- true | Out = cl(N,H,B).
+source_clause(compiled(_,Source), Out) :- true | Out = Source.
+
+preload([], DB, Out) :- true | Out = DB.
+preload([C|Cs], DB, Out) :- true |
+    source_clause(C, Source), Source = cl(_,H,_), head_key(H, P, A),
+    append_clause(DB, P, A, C, Next), preload(Cs, Next, Out).

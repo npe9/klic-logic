@@ -1,0 +1,148 @@
+% Parse typed MM0 formula bytes with a caller-supplied notation environment.
+% Leading notation stores a sequence of literals and numbered arguments.
+:- module mm0_formula.
+
+read(Bytes, Variables, Environment, Out) :- true |
+    Environment = notation(Delimiters,_,_,_),
+    tokenize(Bytes, Delimiters, [], Tokens, []),
+    expression(Tokens, 0, Variables, Environment, Parsed), complete(Parsed, Out).
+
+tokenize([], _, Word, Tokens, Tail) :- true | emit_word(Word, Tokens, Tail).
+tokenize([B|Bs], D, Word, Tokens, Tail) :- B =:= 32 |
+    emit_word(Word, Tokens, Next), tokenize(Bs, D, [], Next, Tail).
+tokenize([B|Bs], D, Word, Tokens, Tail) :- B >= 9, B =< 13 |
+    emit_word(Word, Tokens, Next), tokenize(Bs, D, [], Next, Tail).
+otherwise.
+tokenize([B|Bs], D, Word, Tokens, Tail) :- true |
+    mm0_replay:member(B, D, IsDelimiter),
+    split(IsDelimiter, B, Bs, D, Word, Tokens, Tail).
+
+split(true, B, Bs, D, Word, Tokens, Tail) :- true |
+    emit_word(Word, Tokens, [[B]|Rest]), tokenize(Bs, D, [], Rest, Tail).
+split(false, B, Bs, D, Word, Tokens, Tail) :- true |
+    tokenize(Bs, D, [B|Word], Tokens, Tail).
+
+emit_word([], Tokens, Tail) :- true | Tokens = Tail.
+emit_word([B|Bs], Tokens, Tail) :- true |
+    mm0_binary:reverse([B|Bs], [], Word), Tokens = [Word|Tail].
+
+complete(error(E), Out) :- true | Out = error(E).
+complete(ok(Tree,[]), Out) :- true | Out = ok(Tree).
+complete(ok(_, [Token|_]), Out) :- true | Out = error(trailing_formula_token(Token)).
+
+expression(Tokens, Min, Vars, Env, Out) :- true |
+    prefix(Tokens, Min, Vars, Env, Left), next(Left, Min, Vars, Env, Out).
+
+prefix([], _, _, _, Out) :- true | Out = error(incomplete_formula).
+prefix([[40]|Rest], _, Vars, Env, Out) :- true |
+    expression(Rest, 0, Vars, Env, Inner), close(Inner, Out).
+otherwise.
+prefix([Word|Rest], Min, Vars, Env, Out) :- true |
+    Env = notation(_,Terms,Leading,_),
+    lookup(Word, Vars, Var), lookup(Word, Leading, Notation),
+    lookup(Word, Terms, Term),
+    primary(Var, Notation, Term, Word, Rest, Min, Vars, Env, Out).
+
+close(error(E), Out) :- true | Out = error(E).
+close(ok(Expr,[[41]|Rest]), Out) :- true | Out = ok(Expr,Rest).
+otherwise.
+close(_, Out) :- true | Out = error(expected_formula_parenthesis).
+
+primary(some(Expr), _, _, _, Rest, _, _, _, Out) :- true | Out = ok(Expr,Rest).
+primary(none, some(leading(P,Name,Lits)), _, _, Rest, Min, Vars, Env, Out) :- P >= Min |
+    notation_args(Lits, Rest, Vars, Env, [], Parsed), apply_notation(Parsed, Name, Env, Out).
+primary(none, some(leading(P,_,_)), _, Word, _, Min, _, _, Out) :- P < Min |
+    Out = error(notation_needs_parentheses(Word)).
+primary(none, none, some(signature([],Sort)), Word, Rest, _, _, _, Out) :- true |
+    Out = ok(typed(Sort,term(Word,[])),Rest).
+primary(none, none, some(signature([S|Ss],Sort)), Word, Rest, Min, Vars, Env, Out) :- Min =< 1024 |
+    application_args([S|Ss], Rest, Vars, Env, Args), finish_application(Args, Word, Sort, Out).
+primary(none, none, some(signature([_|_],_)), Word, _, Min, _, _, Out) :- Min > 1024 |
+    Out = error(application_needs_parentheses(Word)).
+primary(none, none, none, Word, _, _, _, _, Out) :- true |
+    Out = error(unknown_formula_identifier(Word)).
+
+application_args([], Rest, _, _, Out) :- true | Out = ok([],Rest).
+application_args([Sort|Ss], Tokens, Vars, Env, Out) :- true |
+    expression(Tokens, 134217727, Vars, Env, Arg), application_arg(Arg, Sort, Ss, Vars, Env, Out).
+
+application_arg(error(E), _, _, _, _, Out) :- true | Out = error(E).
+application_arg(ok(typed(S,E),Rest), S, Sorts, Vars, Env, Out) :- true |
+    application_args(Sorts, Rest, Vars, Env, Tail), prepend_arg(Tail, E, Out).
+otherwise.
+application_arg(ok(typed(A,_),_), B, _, _, _, Out) :- true | Out = error(formula_sort_mismatch(B,A)).
+
+prepend_arg(error(E), _, Out) :- true | Out = error(E).
+prepend_arg(ok(Args,Rest), E, Out) :- true | Out = ok([E|Args],Rest).
+
+finish_application(error(E), _, _, Out) :- true | Out = error(E).
+finish_application(ok(Args,Rest), Word, Sort, Out) :- true | Out = ok(typed(Sort,term(Word,Args)),Rest).
+
+next(error(E), _, _, _, Out) :- true | Out = error(E).
+next(ok(Expr,[]), _, _, _, Out) :- true | Out = ok(Expr,[]).
+next(ok(Expr,[Word|Rest]), Min, Vars, Env, Out) :- true |
+    Env = notation(_,_,_,Infixes), lookup(Word, Infixes, Found),
+    infix(Found, Expr, Word, Rest, Min, Vars, Env, Out).
+
+infix(some(operator(P,Q,Name)), Left, _, Rest, Min, Vars, Env, Out) :- P >= Min |
+    expression(Rest, Q, Vars, Env, Right), infix_right(Right, Left, Name, Min, Vars, Env, Out).
+otherwise.
+infix(_, Expr, Word, Rest, _, _, _, Out) :- true | Out = ok(Expr,[Word|Rest]).
+
+infix_right(error(E), _, _, _, _, _, Out) :- true | Out = error(E).
+infix_right(ok(Right,Rest), Left, Name, Min, Vars, Env, Out) :- true |
+    apply(Name, [Left,Right], Rest, Env, Parsed), next(Parsed, Min, Vars, Env, Out).
+
+notation_args([], Rest, _, _, Pairs, Out) :- true | Out = ok(Pairs,Rest).
+notation_args([literal(W)|Ls], [W|Rest], Vars, Env, Pairs, Out) :- true |
+    notation_args(Ls, Rest, Vars, Env, Pairs, Out).
+notation_args([argument(I,P)|Ls], Tokens, Vars, Env, Pairs, Out) :- true |
+    expression(Tokens, P, Vars, Env, Arg), notation_arg(Arg, I, Ls, Vars, Env, Pairs, Out).
+otherwise.
+notation_args([literal(W)|_], _, _, _, _, Out) :- true | Out = error(expected_notation_literal(W)).
+
+notation_arg(error(E), _, _, _, _, _, Out) :- true | Out = error(E).
+notation_arg(ok(E,Rest), I, Ls, Vars, Env, Pairs, Out) :- true |
+    notation_args(Ls, Rest, Vars, Env, [entry(I,E)|Pairs], Out).
+
+apply_notation(error(E), _, _, Out) :- true | Out = error(E).
+apply_notation(ok(Pairs,Rest), Name, Env, Out) :- true |
+    Env = notation(_,Terms,_,_), lookup(Name, Terms, Found),
+    notation_application(Found, Name, Pairs, Rest, Out).
+
+notation_application(some(signature(Sorts,Sort)), Name, Pairs, Rest, Out) :- true |
+    ordered_args(Sorts, 0, Pairs, Parsed), checked_application(Parsed, Name, Sort, Rest, Out).
+otherwise.
+notation_application(_, Name, _, _, Out) :- true | Out = error(unknown_notation_term(Name)).
+
+ordered_args([], _, _, Out) :- true | Out = ok([]).
+ordered_args([Sort|Ss], I, Pairs, Out) :- true |
+    lookup(I, Pairs, Found), ordered_arg(Found, Sort, Ss, I, Pairs, Out).
+
+ordered_arg(some(typed(S,E)), S, Ss, I, Pairs, Out) :- true |
+    Next := I + 1, ordered_args(Ss, Next, Pairs, Tail), mm0_binary:prepend(Tail, E, Out).
+otherwise.
+ordered_arg(_, S, _, I, _, Out) :- true | Out = error(invalid_notation_argument(I,S)).
+
+apply(Name, Args, Rest, notation(_,Terms,_,_), Out) :- true |
+    lookup(Name, Terms, Found), apply_signature(Found, Name, Args, Rest, Out).
+
+apply_signature(some(signature(Sorts,Sort)), Name, Args, Rest, Out) :- true |
+    sort_args(Sorts, Args, Parsed), checked_application(Parsed, Name, Sort, Rest, Out).
+otherwise.
+apply_signature(_, Name, _, _, Out) :- true | Out = error(unknown_notation_term(Name)).
+
+sort_args([], [], Out) :- true | Out = ok([]).
+sort_args([S|Ss], [typed(S,E)|Es], Out) :- true |
+    sort_args(Ss, Es, Tail), mm0_binary:prepend(Tail, E, Out).
+otherwise.
+sort_args(_, _, Out) :- true | Out = error(invalid_formula_arguments).
+
+checked_application(error(E), _, _, _, Out) :- true | Out = error(E).
+checked_application(ok(Args), Name, Sort, Rest, Out) :- true |
+    Out = ok(typed(Sort,term(Name,Args)),Rest).
+
+lookup(_, [], Out) :- true | Out = none.
+lookup(Key, [entry(Key,Value)|_], Out) :- true | Out = some(Value).
+otherwise.
+lookup(Key, [_|Rest], Out) :- true | lookup(Key, Rest, Out).

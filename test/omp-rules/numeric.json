@@ -1,0 +1,15 @@
+{
+  "facts": [
+    {"predicate":"p","args":[1.00]},
+    {"predicate":"p","args":[1e0]},
+    {"predicate":"p","args":[1]},
+    {"predicate":"p","args":[-0.0]},
+    {"predicate":"p","args":[0.0]},
+    {"predicate":"p","args":["café"]}
+  ],
+  "rules": [
+    {"id":"copy","head":{"predicate":"matched","args":["$X"]},"body":[
+      {"predicate":"p","args":["$X"]},{"predicate":"p","args":[1.0]}
+    ]}
+  ]
+}

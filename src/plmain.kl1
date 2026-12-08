@@ -1,0 +1,211 @@
+% plmain.kl1 -- stdin: Prolog clauses and `?- Goal.' queries; stdout: answers.
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In)), stdout(normal(Out))]),
+    In = [addop('?-',fx,1200),addop(dynamic,fx,1150),addop(table,fx,1150)|In1],
+    prolog_static:database(Static), prolog_db:new_static(Static, DB),
+    loop(In1, database(DB,[]), Out).
+
+loop(In, DB, Out) :- true | In = [getwt(R)|In1], item(R, In1, DB, Out).
+
+item(normal(end_of_file), In, _, Out) :- true | In = [], Out = [fflush(_)].
+item(normal(functor(T)), In, DB, Out) :- functor(T, '?-', 1), arg(1, T, G) |
+    term:import(G, Goal, NV, Names),
+    reverse_names(Names, [], Ns),
+    tmpl(Ns, Tmpl),
+    query(Goal, Tmpl, NV, Reqs),
+    run_query(Reqs, 1, Ns, session(In,DB), After, Out, Out1),
+    resume_session(After, Out1).
+item(normal(functor(T)), In, DB, Out) :- functor(T, ':-', 1), arg(1, T, G) |
+    term:import(G, Directive, NV, _),
+    directive(Directive, NV, In, DB, Out).
+otherwise.
+item(normal(W), In, DB, Out) :- true |
+    term:import(W, T, NV, _),
+    load_clause(T, NV, DB, DB1),
+    loop(In, DB1, Out).
+
+resume_session(session(In,DB), Out) :- true | loop(In, DB, Out).
+
+directive(s(dynamic,[Indicator]), _, In, database(DB,Tables), Out) :- true |
+    prolog_db:declare(Indicator, DB, Next, Status),
+    prolog_table:invalidate(Tables, Cleared),
+    declaration_result(Status, In, database(Next,Cleared), Out).
+directive(s(table,[Indicator]), _, In, database(DB,Tables), Out) :- true |
+    prolog_table:declare(Indicator, Tables, Next, Status),
+    declaration_result(Status, In, database(DB,Next), Out).
+directive(s(op,[Prec,Kind,Names]), _, In, DB, Out) :- true |
+    operator_declaration(Prec, Kind, Names, In, DB, Out).
+otherwise.
+directive(Goal, NV, In, DB, Out) :- true |
+    load_clause(s(':-',[Goal]), NV, DB, Next), loop(In, Next, Out).
+
+load_clause(T, NV, database(DB,Tables), Out) :- true |
+    prolog_db:load(T, NV, DB, Next),
+    prolog_table:invalidate(Tables, Cleared), Out = database(Next,Cleared).
+
+declaration_result(ok, In, DB, Out) :- true | loop(In, DB, Out).
+declaration_result(error(Reason), In, DB, Out) :- true |
+    text("error: ", Out, Mid), term:show(a(Reason), Mid, [nl|Next]), loop(In, DB, Next).
+
+operator_declaration(i(Prec), a(Kind), Names, In, DB, Out) :-
+    integer(Prec), Prec >= 0, Prec =< 1200 |
+    operator_kind(Kind, Supported), operator_names(Names, Symbols),
+    install_operators(Supported, Symbols, Prec, Kind, In, DB, Out).
+otherwise.
+operator_declaration(_, _, _, In, DB, Out) :- true |
+    operator_error(In, DB, Out).
+
+operator_kind(fx, OK) :- true | OK = true.
+operator_kind(fy, OK) :- true | OK = true.
+operator_kind(xf, OK) :- true | OK = true.
+operator_kind(yf, OK) :- true | OK = true.
+operator_kind(xfx, OK) :- true | OK = true.
+operator_kind(xfy, OK) :- true | OK = true.
+operator_kind(yfx, OK) :- true | OK = true.
+otherwise.
+operator_kind(_, OK) :- true | OK = false.
+
+operator_names(a([]), Names) :- true | Names = ok([]).
+otherwise.
+operator_names(a(Name), Names) :- true |
+    operator_symbol(Name, Valid), operator_atom(Valid, Name, Names).
+operator_names(s('.',[a(Name),Rest]), Names) :- true |
+    operator_symbol(Name, Valid), operator_list(Valid, Name, Rest, Names).
+otherwise.
+operator_names(_, Names) :- true | Names = invalid.
+
+operator_symbol(',', Valid) :- true | Valid = false.
+operator_symbol('?-', Valid) :- true | Valid = false.
+operator_symbol(':-', Valid) :- true | Valid = false.
+operator_symbol([], Valid) :- true | Valid = false.
+otherwise.
+operator_symbol(_, Valid) :- true | Valid = true.
+
+operator_atom(true, Name, Names) :- true | Names = ok([Name]).
+operator_atom(false, _, Names) :- true | Names = invalid.
+
+operator_list(false, _, _, Names) :- true | Names = invalid.
+operator_list(true, Name, Rest, Names) :- true |
+    operator_name_list(Rest, Tail), prepend_operator(Tail, Name, Names).
+
+operator_name_list(a([]), Names) :- true | Names = ok([]).
+operator_name_list(s('.',[a(Name),Rest]), Names) :- true |
+    operator_symbol(Name, Valid), operator_list(Valid, Name, Rest, Names).
+otherwise.
+operator_name_list(_, Names) :- true | Names = invalid.
+
+prepend_operator(ok(Tail), Name, Names) :- true | Names = ok([Name|Tail]).
+prepend_operator(invalid, _, Names) :- true | Names = invalid.
+
+install_operators(true, ok(Names), Prec, Kind, In, DB, Out) :- true |
+    operator_messages(Names, Prec, Kind, In, Rest), loop(Rest, DB, Out).
+otherwise.
+install_operators(_, _, _, _, In, DB, Out) :- true |
+    operator_error(In, DB, Out).
+
+operator_messages([], _, _, In, Rest) :- true | In = Rest.
+operator_messages([Name|Names], 0, Kind, In, Rest) :- true |
+    In = [rmop(Name,Kind)|Next], operator_messages(Names, 0, Kind, Next, Rest).
+operator_messages([Name|Names], Prec, Kind, In, Rest) :- Prec > 0 |
+    In = [addop(Name,Kind,Prec)|Next], operator_messages(Names, Prec, Kind, Next, Rest).
+
+operator_error(In, DB, Out) :- true |
+    text("error: invalid_operator_declaration", Out, [nl|Next]),
+    loop(In, DB, Next).
+
+% A top-level with_occurs_check(Goal) selects a policy for this query.
+query(s(with_occurs_check,[Goal]), Tmpl, NV, Reqs) :- true |
+    prolog:solutions_mode(checked, Goal, Tmpl, NV, live, Reqs).
+otherwise.
+query(Goal, Tmpl, NV, Reqs) :- true |
+    prolog:solutions_mode(unchecked, Goal, Tmpl, NV, live, Reqs).
+
+% Ask for up to 20 answers. I/O events do not count as answers.
+run_query(Reqs, K, _, In0, In, Out0, Out) :- K > 20 |
+    Reqs = [stop], In = In0, Out0 = [putc(46),nl|Out].
+run_query(Reqs, K, Names, In0, In, Out0, Out) :- K =< 20 |
+    Reqs = [next(A)|Reqs1], answer(A, K, Reqs1, Names, In0, In, Out0, Out).
+
+answer(sol(Vals), K, Reqs, Names, In0, In, Out0, Out) :- true |
+    K1 := K + 1,
+    show_bindings(Names, Vals, Out0, Out1),
+    run_query(Reqs, K1, Names, In0, In, Out1, Out).
+answer(no, K, Reqs, _, In0, In, Out0, Out) :- true |
+    In = In0, Reqs = [stop], K1 := K - 1,
+    text("no more (", Out0, O1), term:int(K1, O1, O2), text(" solutions)", O2, O3),
+    O3 = [nl|Out].
+answer(error(table_error(Reason,_)), _, Reqs, _, In0, In, Out0, Out) :- true |
+    In = In0, Reqs = [stop], text("error: ", Out0, O1),
+    term:show(a(Reason), O1, [nl|Out]).
+otherwise.
+answer(error(E), _, Reqs, _, In0, In, Out0, Out) :- true |
+    In = In0, Reqs = [stop], text("error: ", Out0, O1),
+    functor(E, F, _), term:show(a(F), O1, [nl|Out]).
+answer(uncaught(Ball), _, Reqs, _, In0, In, Out0, Out) :- true |
+    In = In0, Reqs = [stop],
+    text("uncaught: ", Out0, O1), term:show(Ball, O1, [nl|Out]).
+answer(io(Action,Ack,More), K, Reqs, Names, In0, In, Out0, Out) :- true |
+    perform(Action, Ack, In0, In1, Out0, Out1),
+    answer(More, K, Reqs, Names, In1, In, Out1, Out).
+
+perform(write(Value), Ack, In0, In, Out0, Out) :- true |
+    In = In0, term:show(Value, Out0, Out), Ack = ok.
+perform(nl, Ack, In0, In, Out0, Out) :- true |
+    In = In0, Out0 = [nl|Out], Ack = ok.
+perform(put_code(Code), Ack, In0, In, Out0, Out) :- true |
+    In = In0, Out0 = [putc(Code)|Out], Ack = ok.
+perform(read, Ack, session(In0,DB), Session, Out0, Out) :- true |
+    Out0 = [fflush(Flushed)|Out], read_term(Flushed, In0, In, Ack),
+    Session = session(In,DB).
+perform(get_code, Ack, session(In0,DB), Session, Out0, Out) :- true |
+    Out0 = [fflush(Flushed)|Out], read_code(Flushed, In0, In, Ack),
+    Session = session(In,DB).
+perform(clauses(P,A,Args,S), Ack, session(In,database(DB,Tables)), Next, Out0, Out) :- true |
+    prolog_table:lookup(P, A, Args, S, DB, Tables, Updated, Ack),
+    Next = session(In,database(DB,Updated)), Out0 = Out.
+perform(assert_clause(Pos,T,NV), Ack, session(In,database(DB,Tables)), Next, Out0, Out) :- true |
+    prolog_db:assert_clause(Pos, T, NV, DB, Updated, Ack),
+    Next = session(In,database(Updated,Tables)), Out0 = Out.
+perform(retract_snapshot(P,A), Ack, session(In,database(DB,Tables)), Next, Out0, Out) :- true |
+    prolog_db:retract_snapshot(P, A, DB, Ack),
+    Next = session(In,database(DB,Tables)), Out0 = Out.
+perform(remove_clause(ID), Ack, session(In,database(DB,Tables)), Next, Out0, Out) :- true |
+    prolog_db:remove_clause(ID, DB, Updated, Ack),
+    Next = session(In,database(Updated,Tables)), Out0 = Out.
+
+read_term(Flushed, In0, In, Ack) :- wait(Flushed) |
+    In0 = [getwt(Result)|In], wrapped_result(Result, Ack).
+
+wrapped_result(normal(end_of_file), Ack) :- true | Ack = wrapped(atom(end_of_file)).
+otherwise.
+wrapped_result(normal(Wrapped), Ack) :- true | Ack = wrapped(Wrapped).
+
+read_code(Flushed, In0, In, Ack) :- wait(Flushed) |
+    In0 = [getc(Code)|In], Ack = code(Code).
+
+% a solution is printed as  "X = t, Y = u"  in query-variable order
+show_bindings(Ns, Vals, Out0, Out) :- true | one_line(Ns, Vals, Out0, Out).
+
+one_line([], _, O0, O) :- true | text("yes", O0, O1), O1 = [nl|O].
+otherwise.
+one_line(Ns, Vals, O0, O) :- true | pairs(Ns, 0, Vals, O0, O1), O1 = [nl|O].
+
+pairs([], _, _, O0, O) :- true | O0 = O.
+pairs([name(Str,_)|Ns], I, [V|Vs], O0, O) :- true |
+    sep(I, O0, O1), term:text(Str, O1, O2), text(" = ", O2, O3),
+    term:show(V, O3, O4),
+    I1 := I + 1,
+    pairs(Ns, I1, Vs, O4, O).
+
+sep(0, O0, O) :- true | O0 = O.
+sep(I, O0, O) :- I > 0 | text(", ", O0, O).
+
+tmpl([], T) :- true | T = [].
+tmpl([name(_,K)|Ns], T) :- true | T = [v(K)|T1], tmpl(Ns, T1).
+
+reverse_names([], A, R) :- true | R = A.
+reverse_names([N|Ns], A, R) :- true | reverse_names(Ns, [N|A], R).
+
+text(S, O0, O) :- true | term:text(S, O0, O).

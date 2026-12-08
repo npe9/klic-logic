@@ -1,0 +1,36 @@
+% stdin: static Prolog source clauses, each followed by a period.
+% stdout: a replacement prolog_static module.
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In)),stdout(normal(Out))]),
+    In = [on_error(-1)|Stream],
+    read_clauses(Stream, Clauses, Status), finish(Status, Clauses, Out).
+
+read_clauses(In, Clauses, Status) :- true |
+    In = [getwt(Item)|Rest], read_item(Item, Rest, Clauses, Status).
+
+read_item(normal(end_of_file), In, Clauses, Status) :- true |
+    In = [], Clauses = [], Status = ok.
+read_item(normal(functor(T)), In, Clauses, Status) :- functor(T, ':-', 1) |
+    In = [], Clauses = [], Status = error.
+read_item(normal(functor(T)), In, Clauses, Status) :- functor(T, '?-', 1) |
+    In = [], Clauses = [], Status = error.
+otherwise.
+read_item(normal(W), In, Clauses, Status) :- true |
+    term:import(W, T, NV, _), prolog:clause_parts(T, H, B),
+    prolog:callable_key(H, Key), store(Key, H, B, NV, In, Clauses, Status).
+
+store(invalid, _, _, _, In, Clauses, Status) :- true |
+    In = [], Clauses = [], Status = error.
+store(key(_,_), H, B, NV, In, Clauses, Status) :- true |
+    Clauses = [cl(NV,H,B)|Tail], read_clauses(In, Tail, Status).
+
+finish(ok, Clauses, Out) :- true | prolog_emit:emit(Clauses, Out, [fflush(_)]).
+finish(error, _, Out) :- true |
+    Out = [],
+    unix:unix([stderr(normal(Err))]),
+    Err = [fwrite("prologc: expected static clauses (no directives or queries)\n"),fflush(Ack)],
+    stop(Ack).
+
+stop(Ack) :- wait(Ack) | unix:exit(1).

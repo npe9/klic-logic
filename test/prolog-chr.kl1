@@ -1,0 +1,31 @@
+:- module main.
+
+main :- true |
+    Rules = [rule([s(watch,[v(0)])],[],eq(v(0),a(ready)),add([s(seen,[v(0)])])),
+             rule([],[s(watch,[v(0)])],eq(v(0),a(blocked)),fail)],
+    Branch = s(',',[s(chr_post,[s(watch,[v(0)])]),
+                    s(',',[s(';',[s('=',[v(0),a(ready)]),
+                                   s(';',[s('=',[v(0),a(blocked)]),
+                                          s(';',[s('=',[v(0),a(ready)]),
+                                                 s('=',[v(0),a(other)])])])]),
+                           s(chr_constraints,[v(1)])])]),
+    Goal = s(';',[Branch,s(chr_constraints,[v(1)])]),
+    prolog:solutions_chr(Goal, [v(0),v(1)], 2, [], Rules, 8,
+                         [next(Ready),next(ReadyAgain),next(Other),next(Empty),next(Done),stop]),
+    prolog:solutions_chr(Branch, [], 2, [], Rules, 0, [next(Limit),stop]),
+    check(Ready, ReadyAgain, Other, Empty, Done, Limit).
+
+check(Ready, Ready,
+      sol([a(other),s('.',[s(watch,[a(other)]),a([])])]),
+      sol([v(0),a([])]), no, error(chr(step_limit,_))) :- true |
+    ready_answer(Ready).
+otherwise.
+check(_, _, _, _, _, _) :- true | report("FAIL prolog-chr").
+
+ready_answer(sol([a(ready),s('.',[s(watch,[a(ready)]),s('.',[s(seen,[a(ready)]),a([])])])])) :-
+    true | report("ok   prolog-chr").
+otherwise.
+ready_answer(_) :- true | report("FAIL prolog-chr ready").
+
+report(Text) :- true |
+    klicio:klicio([stdout(normal(Out))]), term:text(Text, Out, [nl,fflush(_)]).

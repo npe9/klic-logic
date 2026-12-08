@@ -1,0 +1,6 @@
+derive(
+ [fact(p,[1]),fact(p,[1.0]),fact(p,["x"]),fact(p,["x"]),fact(p,[a]),
+  fact(p,[-0.0]),fact(p,[0.0]),fact(p,[a,a]),fact(p,[b,b]),fact(p,[a,b])],
+ [rule(literal(q,[var(x)]),[literal(p,[var(x)]),literal(p,[value(1.0)])],[]),
+  rule(literal(same,[var(x)]),[literal(p,[var(x),var(x)])],[]),
+  rule(literal(exact,[var(x)]),[literal(p,[var(x)])],[literal(p,[value("missing")])])],3).

@@ -1,0 +1,44 @@
+:- module main.
+
+main :- true |
+    Facts = [f(edge,[i(1),i(2)]), f(edge,[i(2),i(3)]),
+             f(edge,[i(3),i(1)]), f(edge,[i(4),i(4)]),
+             f(edge,[i(1),i(2)]), f(marker,[])],
+    Rules = [rule(s(path,[v(0),v(1)]), [s(edge,[v(0),v(1)])], [], [], 2),
+             rule(s(path,[v(0),v(2)]),
+                  [s(path,[v(0),v(1)]),s(edge,[v(1),v(2)])], [], [], 3),
+             rule(s(loop,[v(0)]), [s(path,[v(0),v(0)])], [], [], 1),
+             rule(a(done), [a(marker),s(edge,[i(4),i(4)])], [], [], 0),
+             rule(a(always), [], [], [], 0)],
+    datalog:evaluate_positive(Facts, Rules, Result),
+    datalog_naive:closure(Facts, Rules, Expected),
+    check_model(Result, Expected, ModelOK),
+    datalog:evaluate_positive([f(edge,[v(0)])], [], InvalidFact),
+    datalog:evaluate_positive([], [rule(s(path,[v(0)]),[],[],[],1)], Unsafe),
+    datalog:evaluate_positive([], [rule(a(p),[s(q,[s(f,[i(0)])])],[],[],0)], Nested),
+    datalog:evaluate_positive([], [rule(a(p),[],[a(q)],[],0)], Negative),
+    datalog:evaluate_positive([], [rule(a(p),[s(q,[v(1)])],[],[],1)], BadID),
+    report(ModelOK, InvalidFact, Unsafe, Nested, Negative, BadID).
+
+check_model(ok(Model), Expected, OK) :- true |
+    datalog:all_facts(Model, Rows),
+    datalog:sort_facts(Rows, Sorted),
+    datalog:relation(Model, loop, Loops),
+    datalog:has_fact(Model, edge, [i(1),i(2)], Found),
+    datalog:has_fact(Model, edge, [i(9),i(2)], Missing),
+    check_rows(Sorted, Expected, Loops, Found, Missing, OK).
+
+check_rows(Rows, Expected, [f(loop,[i(1)]),f(loop,[i(2)]),
+                            f(loop,[i(3)]),f(loop,[i(4)])], true, false, OK) :-
+    compare(Rows, Expected, C), C =:= 0 | OK = true.
+otherwise.
+check_rows(_, _, _, _, _, OK) :- true | OK = false.
+
+report(true, error(invalid_fact(_)), error(invalid_rule(_)),
+       error(invalid_rule(_)), error(invalid_rule(_)), error(invalid_rule(_))) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("ok   datalog-positive", Out, [nl,fflush(_)]).
+otherwise.
+report(_, _, _, _, _, _) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("FAIL datalog-positive", Out, [nl,fflush(_)]).

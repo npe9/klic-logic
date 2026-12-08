@@ -1,0 +1,119 @@
+% Byte lexer for the ML-like source frontend. Offsets are zero-based byte
+% positions. Identifier and string payloads are byte lists. Integer tokens
+% retain all decimal digits for the exact-integer parser.
+:- module kml_lex.
+
+tokenize(Text, Result) :- string(Text, _, 8) |
+    kml_string:native_bytes(Text, Codes), tokenize_bytes(Codes, Result).
+otherwise.
+tokenize(_, Result) :- true | Result = error(lex(0,invalid_source)).
+
+% The input adapter supplies bytes; the tokenizer works on the list alone.
+tokenize_bytes(Codes, Result) :- true | scan(Codes, 0, [], Result).
+
+scan([], At, Rev, Result) :- true |
+    reverse_tokens(Rev, [token(At,eof)], Tokens), Result = ok(Tokens).
+scan([40,42|Rest], At, Rev, Result) :- true |
+    Next := At + 2,
+    comment(Rest, Next, At, 1, Skipped), scan_comment(Skipped, Rev, Result).
+scan([45,62|Rest], At, Rev, Result) :- true |
+    Next := At + 2, scan(Rest, Next, [token(At,arrow)|Rev], Result).
+scan([61,61|Rest], At, Rev, Result) :- true |
+    Next := At + 2, scan(Rest, Next, [token(At,text_equal)|Rev], Result).
+scan([58,61|Rest], At, Rev, Result) :- true |
+    Next := At + 2, scan(Rest, Next, [token(At,assign)|Rev], Result).
+scan([34|Rest], At, Rev, Result) :- true |
+    Next := At + 1, quoted(Rest, Next, At, [], Value),
+    scan_quoted(Value, At, Rev, Result).
+otherwise.
+scan([C|Rest], At, Rev, Result) :- true |
+    classify(C, Kind), Next := At + 1,
+    scan_kind(Kind, C, Rest, At, Next, Rev, Result).
+
+classify(C, Kind) :- C =:= 32 | Kind = space.
+classify(C, Kind) :- C >= 9, C =< 13 | Kind = space.
+classify(C, Kind) :- C >= 48, C =< 57 | Kind = digits.
+classify(C, Kind) :- C >= 65, C =< 90 | Kind = identifier.
+classify(C, Kind) :- C >= 97, C =< 122 | Kind = identifier.
+classify(95, Kind) :- true | Kind = identifier.
+classify(C, Kind) :- C >= 40, C =< 47 | Kind = symbol.
+classify(C, Kind) :- C >= 58, C =< 62 | Kind = symbol.
+classify(33, Kind) :- true | Kind = symbol.
+classify(39, Kind) :- true | Kind = symbol.
+classify(91, Kind) :- true | Kind = symbol.
+classify(93, Kind) :- true | Kind = symbol.
+classify(94, Kind) :- true | Kind = symbol.
+classify(124, Kind) :- true | Kind = symbol.
+otherwise.
+classify(_, Kind) :- true | Kind = invalid.
+
+scan_kind(space, _, Rest, _, Next, Rev, Result) :- true | scan(Rest, Next, Rev, Result).
+scan_kind(symbol, C, Rest, At, Next, Rev, Result) :- true |
+    scan(Rest, Next, [token(At,symbol(C))|Rev], Result).
+scan_kind(invalid, C, _, At, _, _, Result) :- true | Result = error(lex(At,invalid_byte(C))).
+scan_kind(digits, C, Rest, At, Next, Rev, Result) :- true |
+    take(Rest, digits, Next, Stop, Suffix, Tail),
+    scan(Suffix, Stop, [token(At,integer([C|Tail]))|Rev], Result).
+scan_kind(identifier, C, Rest, At, Next, Rev, Result) :- true |
+    take(Rest, identifier, Next, Stop, Suffix, Tail),
+    scan(Suffix, Stop, [token(At,id([C|Tail]))|Rev], Result).
+
+take([], _, At, Stop, Suffix, Out) :- true | Stop = At, Suffix = [], Out = [].
+take([C|Rest], Kind, At, Stop, Suffix, Out) :- true |
+    classify(C, Class), follows(Kind, Class, C, Accept),
+    take_next(Accept, C, Rest, Kind, At, Stop, Suffix, Out).
+
+follows(digits, digits, _, Out) :- true | Out = true.
+follows(identifier, digits, _, Out) :- true | Out = true.
+follows(identifier, identifier, _, Out) :- true | Out = true.
+follows(identifier, symbol, 39, Out) :- true | Out = true.
+otherwise.
+follows(_, _, _, Out) :- true | Out = false.
+
+take_next(false, C, Rest, _, At, Stop, Suffix, Out) :- true |
+    Stop = At, Suffix = [C|Rest], Out = [].
+take_next(true, C, Rest, Kind, At, Stop, Suffix, Out) :- true |
+    Next := At + 1, Out = [C|Tail], take(Rest, Kind, Next, Stop, Suffix, Tail).
+
+comment([], _, Start, _, Result) :- true | Result = error(lex(Start,unclosed_comment)).
+comment([40,42|Rest], At, Start, Depth, Result) :- true |
+    Next := At + 2, Deep := Depth + 1, comment(Rest, Next, Start, Deep, Result).
+comment([42,41|Rest], At, _, 1, Result) :- true |
+    Next := At + 2, Result = skipped(Rest,Next).
+comment([42,41|Rest], At, Start, Depth, Result) :- Depth > 1 |
+    Next := At + 2, Shallow := Depth - 1, comment(Rest, Next, Start, Shallow, Result).
+otherwise.
+comment([_|Rest], At, Start, Depth, Result) :- true |
+    Next := At + 1, comment(Rest, Next, Start, Depth, Result).
+
+scan_comment(error(E), _, Result) :- true | Result = error(E).
+scan_comment(skipped(Rest,At), Rev, Result) :- true | scan(Rest, At, Rev, Result).
+
+quoted([], _, Start, _, Result) :- true | Result = error(lex(Start,unclosed_string)).
+quoted([34|Rest], At, _, Rev, Result) :- true |
+    Next := At + 1, reverse_tokens(Rev, [], Bytes), Result = value(Bytes,Rest,Next).
+quoted([92,C|Rest], At, Start, Rev, Result) :- true |
+    escape(C, Value), escape_next(Value, C, Rest, At, Start, Rev, Result).
+quoted([92], _, Start, _, Result) :- true | Result = error(lex(Start,unclosed_string)).
+otherwise.
+quoted([C|Rest], At, Start, Rev, Result) :- true |
+    Next := At + 1, quoted(Rest, Next, Start, [C|Rev], Result).
+
+escape(34, Value) :- true | Value = some(34).
+escape(92, Value) :- true | Value = some(92).
+escape(110, Value) :- true | Value = some(10).
+escape(114, Value) :- true | Value = some(13).
+escape(116, Value) :- true | Value = some(9).
+otherwise.
+escape(_, Value) :- true | Value = none.
+
+escape_next(none, C, _, At, _, _, Result) :- true | Result = error(lex(At,bad_escape(C))).
+escape_next(some(C), _, Rest, At, Start, Rev, Result) :- true |
+    Next := At + 2, quoted(Rest, Next, Start, [C|Rev], Result).
+
+scan_quoted(error(E), _, _, Result) :- true | Result = error(E).
+scan_quoted(value(Bytes,Rest,Next), At, Rev, Result) :- true |
+    scan(Rest, Next, [token(At,string(Bytes))|Rev], Result).
+
+reverse_tokens([], Acc, Out) :- true | Out = Acc.
+reverse_tokens([T|Ts], Acc, Out) :- true | reverse_tokens(Ts, [T|Acc], Out).

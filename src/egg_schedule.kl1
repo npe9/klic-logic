@@ -1,0 +1,88 @@
+% Named rewrite schedules with a shared budget of frozen-view rounds.
+% run(Name,N) requests at most N rounds and can finish before saturation.
+% saturate(Name) must reach quiescence to complete. seq and repeat share
+% the allowance. An exhausted schedule returns its last committed state.
+:- module egg_schedule.
+
+execute(Rulesets, Schedule, Budget, State, Result) :- integer(Budget), Budget >= 0 |
+    validate_sets(Rulesets, [], Valid),
+    start(Valid, Rulesets, Schedule, Budget, State, Result).
+otherwise.
+execute(_, _, _, _, Result) :- true | Result = error(invalid_round_limit).
+
+validate_sets([], _, Valid) :- true | Valid = true.
+validate_sets([ruleset(Name,_)|Rest], Seen, Valid) :- atom(Name) |
+    datalog:memb(Seen, Name, Duplicate), unique_set(Duplicate, Name, Rest, Seen, Valid).
+otherwise.
+validate_sets(_, _, Valid) :- true | Valid = false.
+
+unique_set(true, _, _, _, Valid) :- true | Valid = false.
+unique_set(false, Name, Rest, Seen, Valid) :- true |
+    validate_sets(Rest, [Name|Seen], Valid).
+
+start(false, _, _, _, _, Result) :- true | Result = error(invalid_rulesets).
+start(true, Sets, Schedule, Budget, State, Result) :- true |
+    evaluate(Schedule, Sets, Budget, State, Result, _).
+
+evaluate(run(Name, Rounds), Sets, Budget, State, Result, Left) :-
+    atom(Name), integer(Rounds), Rounds >= 0 |
+    find_rules(Sets, Name, Rules), bounded_slice(Rounds, Budget, Slice, SliceKind),
+    run_slice(Rules, Slice, SliceKind, Budget, State, Result, Left).
+evaluate(saturate(Name), Sets, Budget, State, Result, Left) :- atom(Name) |
+    find_rules(Sets, Name, Rules),
+    run_slice(Rules, Budget, requires_quiescence, Budget, State, Result, Left).
+evaluate(seq(Schedules), Sets, Budget, State, Result, Left) :- true |
+    sequence(Schedules, Sets, Budget, State, Result, Left).
+evaluate(repeat(N, Schedule), Sets, Budget, State, Result, Left) :-
+    integer(N), N >= 0 |
+    repeat_schedule(N, Schedule, Sets, Budget, State, Result, Left).
+otherwise.
+evaluate(_, _, Budget, _, Result, Left) :- true |
+    Result = error(invalid_schedule), Left = Budget.
+
+find_rules([], _, Rules) :- true | Rules = none.
+find_rules([ruleset(Name,Rules)|_], Name, Out) :- true | Out = some(Rules).
+otherwise.
+find_rules([_|Rest], Name, Rules) :- true | find_rules(Rest, Name, Rules).
+
+bounded_slice(Rounds, Budget, Slice, Kind) :- Rounds =< Budget |
+    Slice = Rounds, Kind = requested_slice.
+bounded_slice(Rounds, Budget, Slice, Kind) :- Rounds > Budget |
+    Slice = Budget, Kind = requires_quiescence.
+
+run_slice(none, _, _, Budget, _, Result, Left) :- true |
+    Result = error(unknown_ruleset), Left = Budget.
+run_slice(some(Rules), Slice, Kind, Budget, State, Result, Left) :- true |
+    egg_rewrite:run_counted(Rules, Slice, State, Run, Remaining),
+    slice_result(Run, Kind, Result), Left := Budget - Slice + Remaining.
+
+slice_result(saturated(State), _, Result) :- true | Result = ok(State).
+slice_result(limit(State), requested_slice, Result) :- true | Result = ok(State).
+slice_result(limit(State), requires_quiescence, Result) :- true | Result = limit(State).
+slice_result(error(E), _, Result) :- true | Result = error(E).
+
+sequence([], _, Budget, State, Result, Left) :- true | Result = ok(State), Left = Budget.
+sequence([S|Ss], Sets, Budget, State, Result, Left) :- true |
+    evaluate(S, Sets, Budget, State, Status, Available),
+    sequence_next(Status, Ss, Sets, Available, Result, Left).
+otherwise.
+sequence(_, _, Budget, _, Result, Left) :- true |
+    Result = error(invalid_schedule), Left = Budget.
+
+sequence_next(ok(State), Rest, Sets, Budget, Result, Left) :- true |
+    sequence(Rest, Sets, Budget, State, Result, Left).
+otherwise.
+sequence_next(Status, _, _, Budget, Result, Left) :- true |
+    Result = Status, Left = Budget.
+
+repeat_schedule(0, _, _, Budget, State, Result, Left) :- true |
+    Result = ok(State), Left = Budget.
+repeat_schedule(N, S, Sets, Budget, State, Result, Left) :- N > 0 |
+    evaluate(S, Sets, Budget, State, Status, Available), Next := N - 1,
+    repeat_next(Status, Next, S, Sets, Available, Result, Left).
+
+repeat_next(ok(State), N, S, Sets, Budget, Result, Left) :- true |
+    repeat_schedule(N, S, Sets, Budget, State, Result, Left).
+otherwise.
+repeat_next(Status, _, _, _, Budget, Result, Left) :- true |
+    Result = Status, Left = Budget.

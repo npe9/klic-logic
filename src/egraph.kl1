@@ -1,0 +1,298 @@
+% egraph.kl1 -- an e-graph / equality-saturation core in KL1, following the
+% egglog execution model:
+%
+%     search   all rules are e-matched against a frozen snapshot, concurrently
+%     apply    the matches are replayed one by one (insert + union)
+%     rebuild  restore congruence closure until no more unions happen
+%
+% "search" is read-only, so every (rule, root class) match is an independent
+% KL1 goal; only apply/rebuild thread the single mutable e-graph, which is
+% exactly the part of egglog that cannot be parallelised cheaply either.
+%
+% E-graph  eg(Next, UF, HC, Nodes)
+%   UF     persistent union-find: trie  id -> some(Parent)        (subst.kl1)
+%   HC     hashcons: hash-bucket trie, key k(Op,ChildIds) -> Id
+%   Nodes  [n(Op,ChildIds,Id)...]
+% An e-node's Op is the constructor atom, or -- for a leaf -- the term a(X) or
+% i(N) itself with no children, so constants are e-nodes like any other.
+%
+% Patterns/terms are term.kl1 terms; pattern variables v(K) bind e-class ids.
+
+:- module egraph.
+
+new(E) :- true | E = eg(0, [], [], []).
+
+%% ---------------------------------------------------------------- union-find
+find(Id, UF, R) :- true | subst:lookup(Id, UF, S), find2(S, Id, UF, R).
+find2(none, Id, _, R) :- true | R = Id.
+find2(some(P), _, UF, R) :- true | find(P, UF, R).
+
+find_list([], _, L) :- true | L = [].
+find_list([C|Cs], UF, L) :- true | find(C, UF, C1), L = [C1|L1], find_list(Cs, UF, L1).
+
+union_ids(A, B, UF0, UF, Changed) :- true |
+    find(A, UF0, RA), find(B, UF0, RB), union_roots(RA, RB, UF0, UF, Changed).
+union_roots(A, B, UF0, UF, Ch) :- A =:= B | UF = UF0, Ch = no.
+union_roots(A, B, UF0, UF, Ch) :- A < B | subst:bind(B, A, UF0, UF), Ch = yes.
+union_roots(A, B, UF0, UF, Ch) :- A > B | subst:bind(A, B, UF0, UF), Ch = yes.
+
+%% ---------------------------------------------------------------- hashcons
+hc_lookup(HC, Op, Cs, R) :- true | hc_lookup2(HC, k(Op,Cs), R).
+hc_lookup2(HC, K, R) :- hash(K, H0), H := H0 mod 65536 |
+    subst:lookup(H, HC, B), hc_bucket(B, K, R).
+hc_bucket(none, _, R) :- true | R = none.
+hc_bucket(some(B), K, R) :- true | hc_scan(B, K, R).
+hc_scan([], _, R) :- true | R = none.
+hc_scan([h(K1,Id)|_], K, R) :- compare(K1, K, C), C =:= 0 | R = some(Id).
+otherwise.
+hc_scan([_|B], K, R) :- true | hc_scan(B, K, R).
+
+hc_insert(HC, Op, Cs, Id, HC1) :- true | hc_insert2(HC, k(Op,Cs), Id, HC1).
+hc_insert2(HC, K, Id, HC1) :- hash(K, H0), H := H0 mod 65536 |
+    subst:lookup(H, HC, B), hc_put(B, H, h(K,Id), HC, HC1).
+hc_put(none, H, X, HC, HC1) :- true | subst:bind(H, [X], HC, HC1).
+hc_put(some(B), H, X, HC, HC1) :- true | subst:bind(H, [X|B], HC, HC1).
+
+%% ---------------------------------------------------------------- adding terms
+% add_term(+Term, +E0, -E, -ClassId)
+add_term(s(F,As), E0, E, Id) :- true |
+    add_list(As, E0, E1, Ids), add_node(F, Ids, E1, E, Id).
+otherwise.
+add_term(Leaf, E0, E, Id) :- true | add_node(Leaf, [], E0, E, Id).
+
+add_list([], E0, E, Ids) :- true | E = E0, Ids = [].
+add_list([A|As], E0, E, Ids) :- true |
+    add_term(A, E0, E1, I), add_list(As, E1, E, Is), Ids = [I|Is].
+
+add_node(Op, Ids, eg(N,UF,HC,Ns), E, Id) :- true |
+    find_list(Ids, UF, Cs),
+    hc_lookup(HC, Op, Cs, R),
+    add_node2(R, Op, Cs, N, UF, HC, Ns, E, Id).
+
+add_node2(some(I0), _, _, N, UF, HC, Ns, E, Id) :- true |
+    find(I0, UF, Id), E = eg(N,UF,HC,Ns).
+add_node2(none, Op, Cs, N, UF, HC, Ns, E, Id) :- true |
+    hc_insert(HC, Op, Cs, N, HC1), N1 := N + 1,
+    E = eg(N1,UF,HC1,[n(Op,Cs,N)|Ns]), Id = N.
+
+union(A, B, eg(N,UF,HC,Ns), E) :- true |
+    union_ids(A, B, UF, UF1, _), E = eg(N,UF1,HC,Ns).
+
+%% ---------------------------------------------------------------- rebuild
+% Re-canonicalise every node; nodes that collapse onto the same key force a
+% union of their classes; repeat to a fixed point (congruence closure).
+rebuild(eg(N,UF,_,Ns), E) :- true | rb(Ns, UF, N, E).
+
+rb(Ns, UF, N, E) :- true |
+    rb_pass(Ns, UF, [], [], no, UF1, HC1, Ns1, Ch),
+    rb_next(Ch, Ns1, UF1, HC1, N, E).
+
+rb_next(yes, Ns, UF, _, N, E) :- true | rb(Ns, UF, N, E).
+rb_next(no, Ns, UF, HC, N, E) :- true | E = eg(N,UF,HC,Ns).
+
+rb_pass([], UF, HC, Acc, Ch, UFo, HCo, Nso, Cho) :- true |
+    UFo = UF, HCo = HC, Nso = Acc, Cho = Ch.
+rb_pass([n(Op,Cs,Id)|R], UF, HC, Acc, Ch, UFo, HCo, Nso, Cho) :- true |
+    find_list(Cs, UF, Cs1), find(Id, UF, Id1),
+    hc_lookup(HC, Op, Cs1, F),
+    rb_node(F, Op, Cs1, Id1, R, UF, HC, Acc, Ch, UFo, HCo, Nso, Cho).
+
+rb_node(none, Op, Cs, Id, R, UF, HC, Acc, Ch, UFo, HCo, Nso, Cho) :- true |
+    hc_insert(HC, Op, Cs, Id, HC1),
+    rb_pass(R, UF, HC1, [n(Op,Cs,Id)|Acc], Ch, UFo, HCo, Nso, Cho).
+rb_node(some(Id2), _, _, Id, R, UF, HC, Acc, Ch, UFo, HCo, Nso, Cho) :- true |
+    union_ids(Id2, Id, UF, UF1, C1),
+    either(Ch, C1, Ch1),
+    rb_pass(R, UF1, HC, Acc, Ch1, UFo, HCo, Nso, Cho).
+
+either(yes, _, R) :- true | R = yes.
+either(no, X, R) :- true | R = X.
+
+%% ---------------------------------------------------------------- e-matching
+% index(+Nodes, -Idx, -Classes): Idx = trie classid -> [n(Op,Cs)...]
+index(Ns, Idx, Classes) :- true | idx(Ns, [], Idx, [], Classes).
+
+idx([], I, Io, C, Co) :- true | Io = I, Co = C.
+idx([n(Op,Cs,Id)|R], I, Io, C, Co) :- true |
+    subst:lookup(Id, I, S), idx_put(S, Id, n(Op,Cs), R, I, Io, C, Co).
+
+idx_put(none, Id, N, R, I, Io, C, Co) :- true |
+    subst:bind(Id, [N], I, I1), idx(R, I1, Io, [Id|C], Co).
+idx_put(some(L), Id, N, R, I, Io, C, Co) :- true |
+    subst:bind(Id, [N|L], I, I1), idx(R, I1, Io, C, Co).
+
+% ematch(+Pat, +ClassId, +S, +Idx, -Ss0, -Ss): all extensions of S (diff-list)
+ematch(v(K), Id, S, _, Ss0, Ss) :- true |
+    subst:lookup(K, S, R), bind_var(R, K, Id, S, Ss0, Ss).
+ematch(s(F,Ps), Id, S, Idx, Ss0, Ss) :- true |
+    subst:lookup(Id, Idx, R), in_class(R, F, Ps, S, Idx, Ss0, Ss).
+otherwise.
+ematch(Leaf, Id, S, Idx, Ss0, Ss) :- true |
+    subst:lookup(Id, Idx, R), leaf_class(R, Leaf, S, Ss0, Ss).
+
+bind_var(none, K, Id, S, Ss0, Ss) :- true | subst:bind(K, Id, S, S1), Ss0 = [S1|Ss].
+bind_var(some(X), _, Id, S, Ss0, Ss) :- X =:= Id | Ss0 = [S|Ss].
+bind_var(some(X), _, Id, _, Ss0, Ss) :- X =\= Id | Ss0 = Ss.
+
+leaf_class(none, _, _, Ss0, Ss) :- true | Ss0 = Ss.
+leaf_class(some(Ns), Leaf, S, Ss0, Ss) :- true | has_leaf(Ns, Leaf, F), leaf_emit(F, S, Ss0, Ss).
+has_leaf([], _, F) :- true | F = no.
+has_leaf([n(Op,[])|_], Leaf, F) :- compare(Op, Leaf, C), C =:= 0 | F = yes.
+otherwise.
+has_leaf([_|R], Leaf, F) :- true | has_leaf(R, Leaf, F).
+leaf_emit(yes, S, Ss0, Ss) :- true | Ss0 = [S|Ss].
+leaf_emit(no, _, Ss0, Ss) :- true | Ss0 = Ss.
+
+in_class(none, _, _, _, _, Ss0, Ss) :- true | Ss0 = Ss.
+in_class(some(Ns), F, Ps, S, Idx, Ss0, Ss) :- true | scan_nodes(Ns, F, Ps, S, Idx, Ss0, Ss).
+
+scan_nodes([], _, _, _, _, Ss0, Ss) :- true | Ss0 = Ss.
+scan_nodes([n(Op,Cs)|R], F, Ps, S, Idx, Ss0, Ss) :- true |
+    same_op(Op, F, Ok),
+    scan_node(Ok, Cs, Ps, S, Idx, Ss0, Ss1),
+    scan_nodes(R, F, Ps, S, Idx, Ss1, Ss).
+
+same_op(Op, F, Ok) :- compare(Op, F, C), C =:= 0 | Ok = yes.
+otherwise.
+same_op(_, _, Ok) :- true | Ok = no.
+
+scan_node(yes, Cs, Ps, S, Idx, Ss0, Ss) :- true | match_args(Ps, Cs, S, Idx, Ss0, Ss).
+scan_node(no, _, _, _, _, Ss0, Ss) :- true | Ss0 = Ss.
+
+match_args([], [], S, _, Ss0, Ss) :- true | Ss0 = [S|Ss].
+match_args([P|Ps], [C|Cs], S, Idx, Ss0, Ss) :- true |
+    ematch(P, C, S, Idx, Mid, []),
+    fold_rest(Mid, Ps, Cs, Idx, Ss0, Ss).
+otherwise.
+match_args(_, _, _, _, Ss0, Ss) :- true | Ss0 = Ss.
+
+fold_rest([], _, _, _, Ss0, Ss) :- true | Ss0 = Ss.
+fold_rest([S1|R], Ps, Cs, Idx, Ss0, Ss) :- true |
+    match_args(Ps, Cs, S1, Idx, Ss0, Ss1),
+    fold_rest(R, Ps, Cs, Idx, Ss1, Ss).
+
+%% ---------------------------------------------------------------- one iteration
+% Rules = [rw(Lhs,Rhs)...].  step(+Rules, +E0, -E, -Changed)
+step(Rules, E0, E, Changed) :- true |
+    E0 = eg(N0,UF0,_,Ns0),
+    index(Ns0, Idx, Classes),
+    search(Rules, Idx, Classes, Ms, []),            % concurrent
+    apply(Ms, E0, E1),
+    rebuild(E1, E),
+    changed(E0, E, UF0, N0, Changed).
+
+search([], _, _, Ms0, Ms) :- true | Ms0 = Ms.
+search([rw(L,R)|Rs], Idx, Classes, Ms0, Ms) :- true |
+    search_classes(Classes, L, R, Idx, Ms0, Ms1),
+    search(Rs, Idx, Classes, Ms1, Ms).
+
+search_classes([], _, _, _, Ms0, Ms) :- true | Ms0 = Ms.
+search_classes([Id|Cs], L, R, Idx, Ms0, Ms) :- true |
+    ematch(L, Id, [], Idx, Ss, []),
+    tag_matches(Ss, Id, R, Ms0, Ms1),
+    search_classes(Cs, L, R, Idx, Ms1, Ms).
+
+tag_matches([], _, _, Ms0, Ms) :- true | Ms0 = Ms.
+tag_matches([S|Ss], Id, R, Ms0, Ms) :- true |
+    Ms0 = [m(Id,R,S)|Ms1], tag_matches(Ss, Id, R, Ms1, Ms).
+
+apply([], E0, E) :- true | E = E0.
+apply([m(Id,Rhs,S)|Ms], E0, E) :- true |
+    inst(Rhs, S, E0, E1, RId),
+    union(Id, RId, E1, E2),
+    apply(Ms, E2, E).
+
+inst(v(K), S, E0, E, Id) :- true | subst:lookup(K, S, some(Id)), E = E0.
+inst(s(F,As), S, E0, E, Id) :- true | inst_list(As, S, E0, E1, Ids), add_node(F, Ids, E1, E, Id).
+otherwise.
+inst(Leaf, _, E0, E, Id) :- true | add_node(Leaf, [], E0, E, Id).
+
+inst_list([], _, E0, E, Ids) :- true | E = E0, Ids = [].
+inst_list([A|As], S, E0, E, Ids) :- true |
+    inst(A, S, E0, E1, I), inst_list(As, S, E1, E, Is), Ids = [I|Is].
+
+% changed iff a node was added or two classes merged: compare class counts
+changed(_, eg(N,UF,_,Ns), UF0, N0, Ch) :- true |
+    count_classes(Ns, UF, C1), count_classes_before(N0, UF0, C0),
+    chg(N, N0, C0, C1, Ch).
+chg(N, N0, _, _, Ch) :- N =\= N0 | Ch = yes.
+chg(N, N0, C0, C1, Ch) :- N =:= N0, C0 =\= C1 | Ch = yes.
+chg(N, N0, C0, C1, Ch) :- N =:= N0, C0 =:= C1 | Ch = no.
+
+% number of canonical classes among the nodes
+count_classes(Ns, UF, C) :- true | roots(Ns, UF, [], Rs), len(Rs, 0, C).
+roots([], _, A, R) :- true | R = A.
+roots([n(_,_,Id)|Ns], UF, A, R) :- true |
+    find(Id, UF, Id1), memb(Id1, A, F), roots_next(F, Id1, Ns, UF, A, R).
+roots_next(yes, _, Ns, UF, A, R) :- true | roots(Ns, UF, A, R).
+roots_next(no, Id, Ns, UF, A, R) :- true | roots(Ns, UF, [Id|A], R).
+memb(_, [], F) :- true | F = no.
+memb(X, [Y|_], F) :- X =:= Y | F = yes.
+memb(X, [Y|R], F) :- X =\= Y | memb(X, R, F).
+len([], A, N) :- true | N = A.
+len([_|R], A, N) :- true | A1 := A + 1, len(R, A1, N).
+
+% before the step the graph had N0 ids; each union lowers the class count,
+% so the number of distinct roots among 0..N0-1 is the old class count
+count_classes_before(N0, UF, C) :- true | cb(0, N0, UF, 0, C).
+cb(I, N0, _, A, C) :- I >= N0 | C = A.
+cb(I, N0, UF, A, C) :- I < N0 |
+    find(I, UF, R), cb_add(R, I, A, A1), I1 := I + 1, cb(I1, N0, UF, A1, C).
+cb_add(R, I, A, A1) :- R =:= I | A1 := A + 1.
+cb_add(R, I, A, A1) :- R =\= I | A1 = A.
+
+%% ---------------------------------------------------------------- queries
+% same_class(+Term, +Term, +E0, -E, -Bool): adds both terms, then compares
+same_class(A, B, E0, E, R) :- true |
+    add_term(A, E0, E1, IA), add_term(B, E1, E2, IB),
+    rebuild(E2, E), E = eg(_,UF,_,_),
+    find(IA, UF, RA), find(IB, UF, RB), eqi(RA, RB, R).
+eqi(A, B, R) :- A =:= B | R = true.
+eqi(A, B, R) :- A =\= B | R = false.
+
+stats(eg(_,UF,_,Ns), Classes, Nodes) :- true |
+    count_classes(Ns, UF, Classes), len(Ns, 0, Nodes).
+
+%% ---------------------------------------------------------------- extraction
+% extract(+Term, +E0, -E, -Best): Best = the cheapest (AST size) term equal to Term
+extract(T, E0, E, Best) :- true |
+    add_term(T, E0, E1, Id), rebuild(E1, E), E = eg(_,UF,_,Ns),
+    find(Id, UF, Root),
+    costs(Ns, UF, [], Cost),
+    build(Root, Cost, Best).
+
+costs(Ns, UF, C0, C) :- true |
+    cost_pass(Ns, UF, C0, no, C1, Ch), cost_next(Ch, Ns, UF, C1, C).
+cost_next(yes, Ns, UF, C1, C) :- true | costs(Ns, UF, C1, C).
+cost_next(no, _, _, C1, C) :- true | C = C1.
+
+cost_pass([], _, C0, Ch, C, Ch1) :- true | C = C0, Ch1 = Ch.
+cost_pass([n(Op,Cs,Id)|R], UF, C0, Ch, C, Ch1) :- true |
+    find(Id, UF, Id1), child_sum(Cs, UF, C0, 1, Sum),
+    subst:lookup(Id1, C0, Old),
+    cost_update(Sum, Old, Id1, Op, Cs, C0, Ch, C0n, Chn),
+    cost_pass(R, UF, C0n, Chn, C, Ch1).
+
+% Sum is `none' while some child has no cost yet
+child_sum([], _, _, A, S) :- true | S = A.
+child_sum([C|Cs], UF, Cost, A, S) :- true |
+    find(C, UF, C1), subst:lookup(C1, Cost, R), child_add(R, Cs, UF, Cost, A, S).
+child_add(none, _, _, _, _, S) :- true | S = none.
+child_add(some(c(K,_,_)), Cs, UF, Cost, A, S) :- true |
+    A1 := A + K, child_sum(Cs, UF, Cost, A1, S).
+
+cost_update(none, _, _, _, _, C0, Ch, C, Chn) :- true | C = C0, Chn = Ch.
+cost_update(Sum, none, Id, Op, Cs, C0, _, C, Chn) :- integer(Sum) |
+    subst:bind(Id, c(Sum,Op,Cs), C0, C), Chn = yes.
+cost_update(Sum, some(c(K,_,_)), Id, Op, Cs, C0, _, C, Chn) :- integer(Sum), Sum < K |
+    subst:bind(Id, c(Sum,Op,Cs), C0, C), Chn = yes.
+cost_update(Sum, some(c(K,_,_)), _, _, _, C0, Ch, C, Chn) :- integer(Sum), Sum >= K |
+    C = C0, Chn = Ch.
+
+build(Id, Cost, T) :- true | subst:lookup(Id, Cost, some(c(_,Op,Cs))), build_op(Op, Cs, Cost, T).
+build_op(a(X), _, _, T) :- true | T = a(X).
+build_op(i(X), _, _, T) :- true | T = i(X).
+otherwise.
+build_op(Op, Cs, Cost, T) :- true | T = s(Op, As), build_list(Cs, Cost, As).
+build_list([], _, L) :- true | L = [].
+build_list([C|Cs], Cost, L) :- true | build(C, Cost, T), L = [T|L1], build_list(Cs, Cost, L1).

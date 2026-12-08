@@ -1,0 +1,57 @@
+:- module main.
+
+main :- true |
+    Active = [entry(fp,[c(wff),v(a),v(b)]),entry(fq,[c(wff),v(d)]),
+              entry(bad_q,[c(wff),v(b)]),entry(wrong_type,[c(set),v(d)]),
+              entry(p,[c(provable),v(a),v(b)]),
+              entry(pq,[c(provable),c(open),v(a),v(b),c(implies),v(d),c(close)])],
+    Rules = [entry(mp,rule([floating(wff,left),floating(wff,right),
+                           essential([c(provable),v(left)]),
+                           essential([c(provable),c(open),v(left),c(implies),v(right),c(close)])],
+                           [dv(left,right)],[c(provable),v(right)])),
+             entry(pack,rule([floating(wff,left),floating(wff,right)],[],
+                             [c(pair),v(left),v(right)]))],
+    Goal = [c(provable),v(d)], Proof = [label(fp),label(fq),label(p),label(pq),label(mp)],
+    DV = [dv(d,a),dv(b,d)], Context = context(Active,Rules,DV),
+    metamath_replay:verify(Proof, Goal, Context, Pass),
+    metamath_replay:verify(Proof, Goal, context(Active,Rules,[dv(d,a)]), MissingDV),
+    metamath_replay:verify([label(fp),label(bad_q),label(pack)],
+                           [c(pair),v(a),v(b),v(b)], Context, Pack),
+    metamath_replay:verify([label(fp),label(bad_q),label(p),label(pq),label(mp)], Goal, Context, BadHyp),
+    metamath_replay:verify([label(fp),label(wrong_type),label(p),label(pq),label(mp)], Goal, Context, BadType),
+    metamath_replay:verify([label(mp)], Goal, Context, Underflow),
+    metamath_replay:verify([label(fp),save,recall(0),label(pack)],
+                           [c(pair),v(a),v(b),v(a),v(b)], Context, Save),
+    metamath_replay:verify([label(fp),recall(0)], Goal, Context, BadRecall),
+    metamath_replay:verify([label(fp),label(fq)], Goal, Context, Extra),
+    metamath_replay:verify(Proof, [c(provable),v(b)], Context, Wrong),
+    metamath_replay:verify([label(forward)], Goal, Context, Forward),
+    metamath_replay:compressed([fp], [pack], [65,90,67,66],
+                               [c(pair),v(a),v(b),v(a),v(b)], Context, Compressed),
+    metamath_replay:compressed([fp,fq,p,pq], [mp], [65,66,67,32,68,69],
+                               Goal, Context, CompressedMP),
+    Labels = [fp,fp,fp,fp,fp,fp,fp,fp,fp,fp,fp,fp,fp,fp,fp,fp,fp,fp,fp,fp,fq],
+    metamath_replay:compressed([], Labels, [85,65], [c(wff),v(d)], Context, Long),
+    metamath_replay:compressed([], Labels, [85], Goal, Context, Truncated),
+    metamath_replay:compressed([fp], [pack], [67], Goal, Context, OutOfRange),
+    metamath_replay:compressed([], [], [90], Goal, Context, BadSave),
+    metamath_replay:compressed([], [], [63], Goal, Context, Incomplete),
+    metamath_replay:compressed([fp], [fp], [65], Goal, Context, RepeatedMandatory),
+    metamath_replay:compressed([fp], [unknown], [65], Goal, Context, UnknownUnused),
+    metamath_replay:compressed([fp], [], [65,90,90], Goal, Context, DoubleTag),
+    report([Pass,MissingDV,Pack,BadHyp,BadType,Underflow,Save,BadRecall,Extra,Wrong,Forward,
+            Compressed,CompressedMP,Long,Truncated,OutOfRange,BadSave,Incomplete,
+            RepeatedMandatory,UnknownUnused,DoubleTag]).
+
+report([ok,error(at(mp,disjoint_violation(b,d))),ok,error(at(mp,essential_mismatch)),
+        error(at(mp,floating_type(wff,right))),error(at(mp,stack_underflow)),
+        ok,error(invalid_step(recall(0))),error(final_stack_size),error(conclusion_mismatch),
+        error(unknown_label(forward)),ok,ok,ok,error(truncated_compressed_number),
+        error(compressed_reference_out_of_range),error(invalid_compressed_character(90)),
+        error(invalid_compressed_character(63)),error(mandatory_label_relisted(fp)),
+        error(unknown_label(unknown)),error(invalid_compressed_character(90))]) :- true |
+    klicio:klicio([stdout(normal(Out))]), term:text("ok   metamath-replay", Out, [nl,fflush(_)]).
+otherwise.
+report(Actual) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("FAIL metamath-replay", Out, [nl,puttq(Actual),nl,fflush(_)]).

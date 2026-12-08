@@ -1,0 +1,16 @@
+X = _G0, L = [a,b,c]
+no more (1 solutions)
+no more (0 solutions)
+X = a
+X = b
+X = c
+no more (3 solutions)
+X = _G0, L = [a,b,c,d]
+no more (1 solutions)
+X = a
+no more (1 solutions)
+error: unsupported_tabled_goal
+error: unsafe_tabled_rule
+error: dynamic_table_dependency
+yes
+no more (1 solutions)

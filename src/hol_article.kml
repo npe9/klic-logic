@@ -1,0 +1,92 @@
+(* A typed proof article. In binary rules the last-pushed theorem is the
+   second operand. Saved names are local to a single article. *)
+datatype hol_command =
+    PushAssume(hol_term)
+  | PushRefl(hol_term)
+  | PushBeta(hol_term)
+  | AbsRule(hol_term)
+  | SymRule
+  | TransRule
+  | CombineRule
+  | EqMpRule
+  | DeductRule
+  | InstRule(term_substitution)
+  | InstTypeRule(type_substitution)
+  | SaveProof(string)
+  | LoadProof(string);;
+datatype hol_commands = NoCommands | Command(hol_command,hol_commands);;
+datatype hol_stack('a) = EmptyStack | Stack('a,hol_stack('a));;
+datatype article_result =
+    VerifiedArticle
+  | BadInstruction(index)
+  | BadFinalStack
+  | WrongSequent;;
+
+signature HOL_ARTICLE = sig
+    type t;
+    val verify : hol_commands -> hypotheses -> hol_term -> article_result;
+end;;
+
+structure Article :> HOL_ARTICLE = struct
+    type t = unit;;
+
+    local push = fun result -> fun stack ->
+        match result with
+        | Rejected -> Rejected
+        | Accepted(theorem) -> Accepted(Stack(theorem,stack));;
+
+    local unary = fun apply -> fun stack ->
+        match stack with
+        | EmptyStack -> Rejected
+        | Stack(th,rest) -> push (apply th) rest;;
+
+    local binary = fun apply -> fun stack ->
+        match stack with
+        | Stack(second,Stack(first,rest)) -> push (apply first second) rest
+        | _ -> Rejected;;
+
+    local inference = fun command -> fun stack ->
+        match command with
+        | PushAssume(term) -> push (Hol.assume term) stack
+        | PushRefl(term) -> push (Hol.refl term) stack
+        | PushBeta(term) -> push (Hol.beta term) stack
+        | AbsRule(variable) -> unary (Hol.abs variable) stack
+        | SymRule -> unary Hol.sym stack
+        | TransRule -> binary Hol.trans stack
+        | CombineRule -> binary Hol.mk_comb stack
+        | EqMpRule -> binary Hol.eq_mp stack
+        | DeductRule -> binary (fun first -> fun second -> Accepted(Hol.deduct_antisym first second)) stack
+        | InstRule(replacements) -> unary (Hol.inst replacements) stack
+        | InstTypeRule(replacements) -> unary (Hol.inst_type replacements) stack
+        | _ -> Rejected;;
+
+    local save = fun name -> fun stack -> fun saved ->
+        match stack with
+        | EmptyStack -> Rejected
+        | Stack(th,_) -> (match Table.get(saved,name) with
+            | Table.Found(_) -> Rejected
+            | Table.Missing -> Accepted(Table.put(saved,name,th)));;
+
+    local run =
+        let rec replay commands = fun stack -> fun saved -> fun position -> fun hyps -> fun goal ->
+            match commands with
+            | NoCommands -> (match stack with
+                | Stack(th,EmptyStack) -> (match Hol.matches hyps goal th with
+                    | true -> VerifiedArticle
+                    | false -> WrongSequent)
+                | _ -> BadFinalStack)
+            | Command(command,rest) -> (match command with
+                | SaveProof(name) -> (match save name stack saved with
+                    | Accepted(updated) -> replay rest stack updated (Succ(position)) hyps goal
+                    | Rejected -> BadInstruction(position))
+                | LoadProof(name) -> (match Table.get(saved,name) with
+                    | Table.Found(th) -> replay rest (Stack(th,stack)) saved (Succ(position)) hyps goal
+                    | Table.Missing -> BadInstruction(position))
+                | other -> (match inference other stack with
+                    | Accepted(updated) -> replay rest updated saved (Succ(position)) hyps goal
+                    | Rejected -> BadInstruction(position)))
+        in replay;;
+
+    let verify = fun commands -> fun hypotheses -> fun conclusion ->
+        run commands EmptyStack Table.empty() Zero hypotheses conclusion;;
+end;;

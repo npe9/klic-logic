@@ -1,0 +1,240 @@
+% Verify statements in source order. A scope snapshot contains only active
+% variables, hypotheses and disjoint pairs. Validated assertions and the
+% global namespace survive the closing of a scope.
+:- module metamath_db.
+
+verify(Bytes, Result) :- true |
+    metamath_source:read(Bytes, Parsed), verify_source(Parsed, Result).
+
+verify_source(error(E), Result) :- true | Result = error(E).
+verify_source(ok(Statements), Result) :- true |
+    database(Statements, global([],[],[],[],[],0), scope([],[],[],[]), [], Result).
+
+% global(Constants, EverVariables, Labels, Rules, VariableTypes, Theorems)
+% scope(Variables, FloatingVariables, ReverseHypotheses, DisjointPairs)
+database([], global(_,_,_,_,_,N), _, [], Result) :- true | Result = ok(N).
+database([], _, _, [frame(At,_)|_], Result) :- true | Result = error(source(At,unclosed_scope)).
+database([at(At,open)|Rest], G, S, Stack, Result) :- true |
+    database(Rest, G, S, [frame(At,S)|Stack], Result).
+database([at(_,close)|Rest], G, _, [frame(_,Outer)|Stack], Result) :- true |
+    database(Rest, G, Outer, Stack, Result).
+database([at(At,close)|_], _, _, [], Result) :- true | Result = error(source(At,unexpected_scope_end)).
+database([at(At,include(_))|_], _, _, _, Result) :- true |
+    Result = error(source(At,include_requires_expansion)).
+otherwise.
+database([at(At,Statement)|Rest], G, S, Stack, Result) :- true |
+    statement(Statement, G, S, Stack, Checked),
+    advance(Checked, At, Rest, Stack, Result).
+
+advance(error(E), At, _, _, Result) :- true | Result = error(source(At,E)).
+advance(ok(G,S), _, Rest, Stack, Result) :- true | database(Rest, G, S, Stack, Result).
+
+statement(unlabeled(constants,Symbols), G, S, [], Out) :- true |
+    declare_symbols(constants, Symbols, G, S, Out).
+statement(unlabeled(constants,_), _, _, [_|_], Out) :- true | Out = error(local_constant).
+statement(unlabeled(variables,Symbols), G, S, _, Out) :- true |
+    declare_symbols(variables, Symbols, G, S, Out).
+statement(unlabeled(disjoint,[A,B|Rest]), G, scope(V,F,H,D), _, Out) :- true |
+    disjoint_symbols([A,B|Rest], V, [], Checked), add_disjoint(Checked, G, scope(V,F,H,D), Out).
+statement(unlabeled(disjoint,[]), _, _, _, Out) :- true | Out = error(short_disjoint).
+statement(unlabeled(disjoint,[_]), _, _, _, Out) :- true | Out = error(short_disjoint).
+statement(labeled(Kind,Label,Symbols), G, S, _, Out) :- true |
+    declare_label(Label, G, Labeled), labeled_statement(Labeled, Kind, Label, Symbols, S, Out).
+statement(theorem(Label,Symbols,Proof), G, S, _, Out) :- true |
+    declare_label(Label, G, Labeled), labeled_statement(Labeled, proof(Proof), Label, Symbols, S, Out).
+
+declare_symbols(_, [], _, _, Out) :- true | Out = error(empty_declaration).
+declare_symbols(Kind, [X|Xs], G, S, Out) :- true | add_symbols(Kind, [X|Xs], G, S, Out).
+
+add_symbols(_, [], G, S, Out) :- true | Out = ok(G,S).
+add_symbols(constants, [X|Xs], global(C,Ever,L,R,T,N), S, Out) :- true |
+    member(X, C, IsConstant), member(X, Ever, IsVariable), member(X, L, IsLabel),
+    new_constant(IsConstant, IsVariable, IsLabel, X, Xs, global(C,Ever,L,R,T,N), S, Out).
+add_symbols(variables, [X|Xs], global(C,Ever,L,R,T,N), scope(V,F,H,D), Out) :- true |
+    member(X, C, IsConstant), member(X, V, IsVariable), member(X, L, IsLabel),
+    new_variable(IsConstant, IsVariable, IsLabel, X, Xs, global(C,Ever,L,R,T,N), scope(V,F,H,D), Out).
+
+new_constant(false, false, false, X, Xs, global(C,Ever,L,R,T,N), S, Out) :- true |
+    add_symbols(constants, Xs, global([X|C],Ever,L,R,T,N), S, Out).
+otherwise.
+new_constant(_, _, _, X, _, _, _, Out) :- true | Out = error(redeclared_symbol(X)).
+
+new_variable(false, false, false, X, Xs, global(C,Ever,L,R,T,N), scope(V,F,H,D), Out) :- true |
+    remember(X, Ever, Seen),
+    add_symbols(variables, Xs, global(C,Seen,L,R,T,N), scope([X|V],F,H,D), Out).
+otherwise.
+new_variable(_, _, _, X, _, _, _, Out) :- true | Out = error(redeclared_symbol(X)).
+
+declare_label(Label, global(C,V,L,R,T,N), Out) :- true |
+    member(Label, C, Constant), member(Label, V, Variable), member(Label, L, Used),
+    new_label(Constant, Variable, Used, Label, global(C,V,L,R,T,N), Out).
+
+new_label(false, false, false, Label, global(C,V,L,R,T,N), Out) :- true |
+    Out = ok(global(C,V,[Label|L],R,T,N)).
+otherwise.
+new_label(_, _, _, Label, _, Out) :- true | Out = error(reused_label(Label)).
+
+disjoint_symbols([], _, Seen, Out) :- true | Out = ok(Seen).
+disjoint_symbols([X|Xs], V, Seen, Out) :- true |
+    member(X, V, Active), member(X, Seen, Duplicate),
+    disjoint_symbol(Active, Duplicate, X, Xs, V, Seen, Out).
+
+disjoint_symbol(true, false, X, Xs, V, Seen, Out) :- true |
+    disjoint_symbols(Xs, V, [X|Seen], Out).
+otherwise.
+disjoint_symbol(_, _, X, _, _, _, Out) :- true | Out = error(invalid_disjoint_variable(X)).
+
+add_disjoint(error(E), _, _, Out) :- true | Out = error(E).
+add_disjoint(ok(Variables), G, scope(V,F,H,D), Out) :- true |
+    pairs(Variables, D, Added), Out = ok(G,scope(V,F,H,Added)).
+
+pairs([], Tail, Out) :- true | Out = Tail.
+pairs([X|Xs], Tail, Out) :- true |
+    pair_with(X, Xs, Later, Out), pairs(Xs, Tail, Later).
+
+pair_with(_, [], Tail, Out) :- true | Out = Tail.
+pair_with(X, [Y|Ys], Tail, Out) :- true | Out = [dv(X,Y)|Rest], pair_with(X, Ys, Tail, Rest).
+
+labeled_statement(error(E), _, _, _, _, Out) :- true | Out = error(E).
+labeled_statement(ok(G), floating, Label, [Type,Var], S, Out) :- true |
+    G = global(C,_,_,_,Types,_), S = scope(V,F,_,_),
+    member(Type, C, Constant), member(Var, V, Active), member(Var, F, Duplicate),
+    metamath_replay:lookup(Var, Types, Previous),
+    add_float(Constant, Active, Duplicate, Previous, Type, Var, Label, G, S, Out).
+otherwise.
+labeled_statement(ok(_), floating, _, _, _, Out) :- true | Out = error(invalid_floating_statement).
+otherwise.
+labeled_statement(ok(G), Kind, Label, Symbols, S, Out) :- true |
+    G = global(C,_,_,_,_,_), S = scope(_,F,_,_),
+    expression(Symbols, C, F, Expr), expression_statement(Expr, Kind, Label, G, S, Out).
+
+add_float(true, true, false, Previous, Type, Var, Label, G, S, Out) :- true |
+    float_type(Previous, Type, Var, TypeEntry),
+    float_entry(TypeEntry, Type, Var, Label, G, S, Out).
+otherwise.
+add_float(_, _, _, _, _, Var, _, _, _, Out) :- true | Out = error(invalid_floating_variable(Var)).
+
+float_type(none, Type, Var, Out) :- true | Out = ok([entry(Var,Type)]).
+float_type(some(Type), Type, _, Out) :- true | Out = ok([]).
+otherwise.
+float_type(_, _, Var, Out) :- true | Out = error(changed_variable_type(Var)).
+
+float_entry(error(E), _, _, _, _, _, Out) :- true | Out = error(E).
+float_entry(ok(Entries), Type, Var, Label, global(C,E,L,R,T,N), scope(V,F,H,D), Out) :- true |
+    append(Entries, T, Types),
+    Hyp = hyp(Label,floating(Type,Var),[c(Type),v(Var)]),
+    Out = ok(global(C,E,L,R,Types,N),scope(V,[Var|F],[Hyp|H],D)).
+
+expression([], _, _, Out) :- true | Out = error(missing_typecode).
+expression([Type|Rest], C, F, Out) :- true |
+    member(Type, C, Constant), typed_expression(Constant, Type, Rest, C, F, Out).
+
+typed_expression(false, Type, _, _, _, Out) :- true | Out = error(invalid_typecode(Type)).
+typed_expression(true, Type, Rest, C, F, Out) :- true |
+    math(Rest, C, F, Tail), prepend_expr(c(Type), Tail, Out).
+
+math([], _, _, Out) :- true | Out = ok([]).
+math([X|Xs], C, F, Out) :- true |
+    member(X, C, Constant), member(X, F, Typed), math_symbol(Constant, Typed, X, Xs, C, F, Out).
+
+math_symbol(true, _, X, Xs, C, F, Out) :- true |
+    math(Xs, C, F, Tail), prepend_expr(c(X), Tail, Out).
+math_symbol(false, true, X, Xs, C, F, Out) :- true |
+    math(Xs, C, F, Tail), prepend_expr(v(X), Tail, Out).
+math_symbol(false, false, X, _, _, _, Out) :- true | Out = error(untyped_or_inactive_symbol(X)).
+
+prepend_expr(_, error(E), Out) :- true | Out = error(E).
+prepend_expr(X, ok(Xs), Out) :- true | Out = ok([X|Xs]).
+
+expression_statement(error(E), _, Label, _, _, Out) :- true | Out = error(at(Label,E)).
+expression_statement(ok(Expr), essential, Label, G, scope(V,F,H,D), Out) :- true |
+    Out = ok(G,scope(V,F,[hyp(Label,essential(Expr),Expr)|H],D)).
+expression_statement(ok(Expr), axiom, Label, G, S, Out) :- true |
+    assertion(Expr, S, Rule, _), publish(ok, Label, Rule, 0, G, S, Out).
+expression_statement(ok(Expr), proof(Proof), Label, G, S, Out) :- true |
+    assertion(Expr, S, Rule, Mandatory),
+    G = global(_,_,_,Rules,_,_), S = scope(_,_,H,D),
+    active_hypotheses(H, Active), replay(Proof, Mandatory, Expr, context(Active,Rules,D), Verified),
+    publish(Verified, Label, Rule, 1, G, S, Out).
+
+assertion(Expr, scope(_,_,H,D), Rule, Labels) :- true |
+    variables(Expr, [], Initial), essential_variables(H, Initial, Required),
+    mandatory(H, Required, [], [], Hyps, Labels),
+    mandatory_disjoint(D, Required, Pairs), Rule = rule(Hyps,Pairs,Expr).
+
+variables([], Seen, Out) :- true | Out = Seen.
+variables([c(_)|Rest], Seen, Out) :- true | variables(Rest, Seen, Out).
+variables([v(X)|Rest], Seen, Out) :- true |
+    remember(X, Seen, More), variables(Rest, More, Out).
+
+essential_variables([], Seen, Out) :- true | Out = Seen.
+essential_variables([hyp(_,essential(Expr),_)|Rest], Seen, Out) :- true |
+    variables(Expr, Seen, More), essential_variables(Rest, More, Out).
+essential_variables([hyp(_,floating(_,_),_)|Rest], Seen, Out) :- true |
+    essential_variables(Rest, Seen, Out).
+
+mandatory([], _, Hyps, Labels, Out, Names) :- true | Out = Hyps, Names = Labels.
+mandatory([hyp(Label,essential(Expr),_)|Rest], Needed, Hyps, Labels, Out, Names) :- true |
+    mandatory(Rest, Needed, [essential(Expr)|Hyps], [Label|Labels], Out, Names).
+mandatory([hyp(Label,floating(T,V),_)|Rest], Needed, Hyps, Labels, Out, Names) :- true |
+    member(V, Needed, Required), mandatory_float(Required, T, V, Label, Rest, Needed, Hyps, Labels, Out, Names).
+
+mandatory_float(true, T, V, L, Rest, Needed, H, Labels, Out, Names) :- true |
+    mandatory(Rest, Needed, [floating(T,V)|H], [L|Labels], Out, Names).
+mandatory_float(false, _, _, _, Rest, Needed, H, Labels, Out, Names) :- true |
+    mandatory(Rest, Needed, H, Labels, Out, Names).
+
+mandatory_disjoint([], _, Out) :- true | Out = [].
+mandatory_disjoint([dv(X,Y)|Rest], Needed, Out) :- true |
+    member(X, Needed, A), member(Y, Needed, B),
+    add_pair(A, B, dv(X,Y), Tail, Out), mandatory_disjoint(Rest, Needed, Tail).
+
+add_pair(true, true, Pair, Tail, Out) :- true | Out = [Pair|Tail].
+otherwise.
+add_pair(_, _, _, Tail, Out) :- true | Out = Tail.
+
+active_hypotheses([], Out) :- true | Out = [].
+active_hypotheses([hyp(Label,_,Expr)|Rest], Out) :- true |
+    Out = [entry(Label,Expr)|Tail], active_hypotheses(Rest, Tail).
+
+replay([[40]|Rest], Mandatory, Expr, Context, Result) :- true |
+    compressed_labels(Rest, [], Parsed), replay_compressed(Parsed, Mandatory, Expr, Context, Result).
+otherwise.
+replay(Proof, _, Expr, Context, Result) :- true |
+    steps(Proof, Instructions), metamath_replay:verify(Instructions, Expr, Context, Result).
+
+steps([], Out) :- true | Out = [].
+steps([Label|Rest], Out) :- true | Out = [label(Label)|More], steps(Rest, More).
+
+compressed_labels([], _, Out) :- true | Out = error(unclosed_compressed_labels).
+compressed_labels([[41]|Rest], Rev, Out) :- true |
+    reverse(Rev, [], Labels), flatten_tokens(Rest, Codes, []), Out = ok(Labels,Codes).
+otherwise.
+compressed_labels([L|Rest], Rev, Out) :- true | compressed_labels(Rest, [L|Rev], Out).
+
+flatten_tokens([], Out, Tail) :- true | Out = Tail.
+flatten_tokens([Word|Rest], Out, Tail) :- true |
+    append(Word, More, Out), flatten_tokens(Rest, More, Tail).
+
+replay_compressed(error(E), _, _, _, Out) :- true | Out = error(E).
+replay_compressed(ok(Names,Codes), Mandatory, Expr, Context, Out) :- true |
+    metamath_replay:compressed(Mandatory, Names, Codes, Expr, Context, Out).
+
+publish(error(E), Label, _, _, _, _, Out) :- true | Out = error(at(Label,E)).
+publish(ok, Label, Rule, Count, global(C,V,L,R,T,N), S, Out) :- true |
+    Next := N + Count, Out = ok(global(C,V,L,[entry(Label,Rule)|R],T,Next),S).
+
+member(_, [], Out) :- true | Out = false.
+member(X, [X|_], Out) :- true | Out = true.
+otherwise.
+member(X, [_|Rest], Out) :- true | member(X, Rest, Out).
+
+remember(X, Seen, Out) :- true | member(X, Seen, Found), remember_new(Found, X, Seen, Out).
+remember_new(true, _, Seen, Out) :- true | Out = Seen.
+remember_new(false, X, Seen, Out) :- true | Out = [X|Seen].
+
+append([], Tail, Out) :- true | Out = Tail.
+append([X|Xs], Tail, Out) :- true | Out = [X|Rest], append(Xs, Tail, Rest).
+
+reverse([], Out, R) :- true | R = Out.
+reverse([X|Xs], Acc, R) :- true | reverse(Xs, [X|Acc], R).

@@ -1,0 +1,82 @@
+% Backend for the existing OMP derive_prepared/4 interface.
+% The validated OMP strata are retained to preserve name-level negation
+% and source rule ordering. Intern all constants into the same ID space
+% using the original literal matcher's equality, including strings/floats.
+:- module omp_datalog.
+
+derive_prepared(error(E), _, _, Result) :- true | Result = error(E).
+derive_prepared(ok(Levels), Facts, Rounds, Result) :- true |
+    encode_facts(Facts, table(0,[]), Table0, Encoded),
+    encode_levels(Levels, Table0, Table, Rules),
+    datalog:evaluate_ordered_levels(Rules, Encoded, Rounds, Evaluation),
+    decode_result(Evaluation, Table, Result).
+
+encode_facts([], Table, Out, Facts) :- true | Out = Table, Facts = [].
+encode_facts([fact(P,Args)|Rest], Table, Out, Facts) :- true |
+    encode_values(Args, Table, Next, Tuple),
+    Facts = [f(P,Tuple)|Tail], encode_facts(Rest, Next, Out, Tail).
+
+encode_values([], Table, Out, Tuple) :- true | Out = Table, Tuple = [].
+encode_values([V|Vs], Table, Out, Tuple) :- true |
+    intern(V, Table, Next, ID),
+    Tuple = [i(ID)|Tail], encode_values(Vs, Next, Out, Tail).
+
+encode_levels([], Table, Out, Levels) :- true | Out = Table, Levels = [].
+encode_levels([Rules|Rest], Table, Out, Levels) :- true |
+    encode_rules(Rules, Table, Next, Encoded),
+    Levels = [Encoded|Tail], encode_levels(Rest, Next, Out, Tail).
+
+encode_rules([], Table, Out, Rules) :- true | Out = Table, Rules = [].
+encode_rules([rule(Head,Pos,Neg)|Rest], Table, Out, Rules) :- true |
+    encode_literals([Head|Pos], Table, Next, table(0,[]), Vars, [H|Body]),
+    encode_literals(Neg, Next, Last, Vars, table(NV,_), Negative),
+    Rules = [rule(H,Body,Negative,[],NV)|Tail],
+    encode_rules(Rest, Last, Out, Tail).
+
+encode_literals([], Table, Out, Vars, Final, Literals) :- true |
+    Out = Table, Final = Vars, Literals = [].
+encode_literals([literal(P,Args)|Rest], Table, Out, Vars, Final, Literals) :- true |
+    encode_args(Args, Table, Next, Vars, Vars1, Encoded),
+    Literals = [s(P,Encoded)|Tail],
+    encode_literals(Rest, Next, Out, Vars1, Final, Tail).
+
+encode_args([], Table, Out, Vars, Final, Encoded) :- true |
+    Out = Table, Final = Vars, Encoded = [].
+encode_args([value(Value)|Rest], Table, Out, Vars, Final, Encoded) :- true |
+    intern(Value, Table, Next, ID),
+    Encoded = [i(ID)|Tail], encode_args(Rest, Next, Out, Vars, Final, Tail).
+encode_args([var(Name)|Rest], Table, Out, Vars, Final, Encoded) :- true |
+    intern(Name, Vars, Vars1, ID),
+    Encoded = [v(ID)|Tail], encode_args(Rest, Table, Out, Vars1, Final, Tail).
+
+intern(Value, table(Next,Entries), Out, ID) :- true |
+    find_id(Value, Entries, Found),
+    intern_found(Found, Value, Next, Entries, Out, ID).
+
+find_id(_, [], Found) :- true | Found = none.
+find_id(V, [entry(V,ID)|_], Found) :- true | Found = some(ID).
+otherwise.
+find_id(V, [_|Rest], Found) :- true | find_id(V, Rest, Found).
+
+intern_found(some(ID), _, Next, Entries, Out, Index) :- true |
+    Out = table(Next,Entries), Index = ID.
+intern_found(none, Value, Next, Entries, Out, Index) :- true |
+    Count := Next + 1, Out = table(Count,[entry(Value,Next)|Entries]), Index = Next.
+
+decode_result(error(E), _, Result) :- true | Result = error(E).
+decode_result(ok(Facts), table(_,Entries), Result) :- true |
+    decode_facts(Facts, Entries, Decoded), Result = ok(Decoded).
+
+decode_facts([], _, Out) :- true | Out = [].
+decode_facts([f(P,Args)|Rest], Entries, Out) :- true |
+    decode_values(Args, Entries, Values),
+    Out = [fact(P,Values)|Tail], decode_facts(Rest, Entries, Tail).
+
+decode_values([], _, Out) :- true | Out = [].
+decode_values([i(ID)|Rest], Entries, Out) :- true |
+    find_value(ID, Entries, Value),
+    Out = [Value|Tail], decode_values(Rest, Entries, Tail).
+
+find_value(ID, [entry(V,ID)|_], Value) :- true | Value = V.
+otherwise.
+find_value(ID, [_|Rest], Value) :- true | find_value(ID, Rest, Value).

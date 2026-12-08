@@ -1,0 +1,109 @@
+% Single-owner database for the CLI's live Prolog sessions. Query events
+% return immutable clause snapshots, so a running call never sees mutations
+% to its alternatives. Clause IDs remain unique across all predicates.
+:- module prolog_db.
+
+new(DB) :- true | new_static([], DB).
+new_static(Static, DB) :- true | DB = live_db(Static,[],0).
+
+declare(s('/',[a(P),i(A)]), live_db(Static,Dynamic,N), DB, Status) :-
+    atom(P), integer(A), A >= 0 |
+    find_dynamic(Dynamic, P, A, Entry),
+    prolog:lookup_pred(Static, P, A, [], [], Existing),
+    declare_key(Entry, Existing, P, A, Static, Dynamic, N, DB, Status).
+otherwise.
+declare(_, DB0, DB, Status) :- true | DB = DB0, Status = error(invalid_indicator).
+
+declare_key(some(_), _, _, _, Static, Dynamic, N, DB, Status) :- true |
+    DB = live_db(Static,Dynamic,N), Status = ok.
+declare_key(none, [], P, A, Static, Dynamic, N, DB, Status) :- true |
+    DB = live_db(Static,[dyn(P,A,[])|Dynamic],N), Status = ok.
+declare_key(none, [_|_], _, _, Static, Dynamic, N, DB, Status) :- true |
+    DB = live_db(Static,Dynamic,N), Status = error(static_predicate).
+
+load(Clause, NV, live_db(Static,Dynamic,N), DB) :- true |
+    prolog:clause_head(Clause, H), prolog:callable_key(H, Key),
+    load_key(Key, Clause, NV, Static, Dynamic, N, DB).
+
+load_key(key(P,A), Clause, NV, Static, Dynamic, N, DB) :- true |
+    find_dynamic(Dynamic, P, A, Entry),
+    load_entry(Entry, P, A, Clause, NV, Static, Dynamic, N, DB).
+load_key(invalid, _, _, Static, Dynamic, N, DB) :- true |
+    DB = live_db(Static,Dynamic,N).
+
+load_entry(none, _, _, Clause, NV, Static, Dynamic, N, DB) :- true |
+    prolog:add_clause(Clause, NV, Static, Next), DB = live_db(Next,Dynamic,N).
+load_entry(some(Entries), P, A, Clause, NV, Static, Dynamic, N, DB) :- true |
+    add_entry(back, stored(N,NV,Clause), Entries, Rows),
+    replace_dynamic(Dynamic, P, A, Rows, Updated), Next := N + 1,
+    DB = live_db(Static,Updated,Next).
+
+lookup(P, A, Args, S, live_db(Static,Dynamic,_), Reply) :- true |
+    find_dynamic(Dynamic, P, A, Found),
+    lookup_entry(Found, Static, P, A, Args, S, Reply).
+
+lookup_entry(none, Static, P, A, Args, S, Reply) :- true |
+    prolog:lookup_pred(Static, P, A, Args, S, Clauses),
+    Reply = snapshot(Clauses).
+lookup_entry(some(Rows), _, _, _, _, _, Reply) :- true |
+    unpack(Rows, Clauses), Reply = snapshot(Clauses).
+
+unpack([], Out) :- true | Out = [].
+unpack([stored(_,NV,T)|Rest], Out) :- true |
+    prolog:clause_parts(T, H, B), Out = [cl(NV,H,B)|Tail], unpack(Rest, Tail).
+
+assert_clause(Position, Clause, NV, DB0, DB, Reply) :- true |
+    prolog:clause_head(Clause, H), prolog:callable_key(H, Key),
+    assertion(Key, Position, Clause, NV, DB0, DB, Reply).
+
+assertion(invalid, _, _, _, DB0, DB, Reply) :- true |
+    DB = DB0, Reply = error(invalid_clause).
+assertion(key(P,A), Position, Clause, NV, live_db(Static,Dynamic,N), DB, Reply) :- true |
+    find_dynamic(Dynamic, P, A, Entry),
+    assert_entry(Entry, Position, P, A, Clause, NV, Static, Dynamic, N, DB, Reply).
+
+assert_entry(none, _, _, _, _, _, Static, Dynamic, N, DB, Reply) :- true |
+    DB = live_db(Static,Dynamic,N), Reply = error(not_dynamic).
+assert_entry(some(Rows), Position, P, A, C, NV, Static, Dynamic, N, DB, Reply) :- true |
+    add_entry(Position, stored(N,NV,C), Rows, Inserted),
+    replace_dynamic(Dynamic, P, A, Inserted, Updated), Next := N + 1,
+    DB = live_db(Static,Updated,Next), Reply = ok.
+
+add_entry(front, Row, Rows, Out) :- true | Out = [Row|Rows].
+add_entry(back, Row, Rows, Out) :- true | append_entry(Rows, Row, Out).
+
+append_entry([], Row, Out) :- true | Out = [Row].
+append_entry([R|Rs], Row, Out) :- true | Out = [R|Tail], append_entry(Rs, Row, Tail).
+
+retract_snapshot(P, A, live_db(_,Dynamic,_), Reply) :- true |
+    find_dynamic(Dynamic, P, A, Found), retract_entry(Found, Reply).
+
+retract_entry(some(Rows), Reply) :- true | Reply = snapshot(Rows).
+retract_entry(none, Reply) :- true | Reply = error(not_dynamic).
+
+remove_clause(ID, live_db(Static,Dynamic,N), DB, Reply) :- true |
+    remove_dynamic(Dynamic, ID, Updated, Reply), DB = live_db(Static,Updated,N).
+
+remove_dynamic([], _, Out, Reply) :- true | Out = [], Reply = missing.
+remove_dynamic([dyn(P,A,Rows)|Rest], ID, Out, Reply) :- true |
+    erase(Rows, ID, Remaining, Found),
+    Out = [dyn(P,A,Remaining)|Tail], remove_next(Found, Rest, ID, Tail, Reply).
+
+remove_next(removed, Rest, _, Tail, Reply) :- true | Tail = Rest, Reply = removed.
+remove_next(missing, Rest, ID, Tail, Reply) :- true | remove_dynamic(Rest, ID, Tail, Reply).
+
+erase([], _, Out, Reply) :- true | Out = [], Reply = missing.
+erase([stored(ID,_,_)|Rest], ID, Out, Reply) :- true | Out = Rest, Reply = removed.
+otherwise.
+erase([R|Rs], ID, Out, Reply) :- true | Out = [R|Tail], erase(Rs, ID, Tail, Reply).
+
+find_dynamic([], _, _, Out) :- true | Out = none.
+find_dynamic([dyn(P,A,Rows)|_], P, A, Out) :- true | Out = some(Rows).
+otherwise.
+find_dynamic([_|Rest], P, A, Out) :- true | find_dynamic(Rest, P, A, Out).
+
+replace_dynamic([dyn(P,A,_)|Rest], P, A, Rows, Out) :- true |
+    Out = [dyn(P,A,Rows)|Rest].
+otherwise.
+replace_dynamic([D|Rest], P, A, Rows, Out) :- true |
+    Out = [D|Tail], replace_dynamic(Rest, P, A, Rows, Tail).

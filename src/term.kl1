@@ -1,0 +1,111 @@
+% term.kl1 -- shared term representation for the Prolog, Datalog and egglog
+% engines.
+%
+% Internal terms are ordinary KL1 data, built from tagged constructors so
+% that no engine ever needs functor/arg on user data:
+%
+%     v(N)          logic variable number N   (N >= 0)
+%     a(Atom)       symbolic atom
+%     i(Int)        integer
+%     fl(Float)     native floating point number
+%     str(String)   native byte string
+%     s(Name,Args)  compound; Args is a KL1 list; lists are s('.',[H,T])
+%
+% Source text is parsed by KLIC itself: the klicio `getwt' message returns
+% a ground "wrapped term" and import/4 converts it.  This gives us the
+% Prolog reader (operators included) for free.
+
+:- module term.
+
+% import(+Wrapped, -Term, -NVars, -Names)
+%   Names = [name(String,N)|...] (most recent first)
+import(W, T, NVars, Names) :- true | imp(W, [], 0, T, Names, NVars).
+
+imp(variable(Name), Ns0, N0, T, Ns, N) :- string(Name, 1, _), string_element(Name, 0, 95) |
+    T = v(N0), N := N0 + 1, Ns = Ns0.
+otherwise.
+imp(variable(Name), Ns0, N0, T, Ns, N) :- true |
+    find_var(Ns0, Name, R),
+    imp_var(R, Name, Ns0, N0, T, Ns, N).
+imp(atom(A), Ns0, N0, T, Ns, N) :- true | T = a(A), Ns = Ns0, N = N0.
+imp(integer(I), Ns0, N0, T, Ns, N) :- true | T = i(I), Ns = Ns0, N = N0.
+imp(floating_point(F), Ns0, N0, T, Ns, N) :- true | T = fl(F), Ns = Ns0, N = N0.
+imp(string(S), Ns0, N0, T, Ns, N) :- true | T = str(S), Ns = Ns0, N = N0.
+imp(list([H|R]), Ns0, N0, T, Ns, N) :- true |
+    T = s('.', [H1,R1]),
+    imp(H, Ns0, N0, H1, Ns1, N1),
+    imp(R, Ns1, N1, R1, Ns, N).
+imp(functor(X), Ns0, N0, T, Ns, N) :- functor(X, Name, Arity) |
+    T = s(Name, Args),
+    imp_args(1, Arity, X, Ns0, N0, Args, Ns, N).
+
+imp_var(found(K), _, Ns0, N0, T, Ns, N) :- true | T = v(K), Ns = Ns0, N = N0.
+imp_var(none, Name, Ns0, N0, T, Ns, N) :- true |
+    T = v(N0), N := N0 + 1, Ns = [name(Name,N0)|Ns0].
+
+imp_args(I, Arity, _, Ns0, N0, Args, Ns, N) :- I > Arity |
+    Args = [], Ns = Ns0, N = N0.
+imp_args(I, Arity, X, Ns0, N0, Args, Ns, N) :- I =< Arity, arg(I, X, A) |
+    Args = [A1|Rest],
+    I1 := I + 1,
+    imp(A, Ns0, N0, A1, Ns1, N1),
+    imp_args(I1, Arity, X, Ns1, N1, Rest, Ns, N).
+
+find_var([], _, R) :- true | R = none.
+find_var([name(N2,K)|_], Name, R) :- compare(Name, N2, C), C =:= 0 | R = found(K).
+otherwise.
+find_var([_|Rest], Name, R) :- true | find_var(Rest, Name, R).
+
+% rename(+Term, +Offset, -Term1): shift variable numbers
+rename(v(K), Off, T) :- true | K1 := K + Off, T = v(K1).
+rename(s(F,As), Off, T) :- true | T = s(F, As1), rename_list(As, Off, As1).
+otherwise.
+rename(X, _, T) :- true | T = X.
+
+rename_list([], _, L) :- true | L = [].
+rename_list([A|As], Off, L) :- true |
+    L = [A1|L1], rename(A, Off, A1), rename_list(As, Off, L1).
+
+%% ---------------------------------------------------------------- printing
+% show(+Term, ?Out0, ?Out): emit putc/1 messages onto a Prolog-like stream.
+show(v(N), O0, O) :- true | text("_G", O0, O1), int(N, O1, O).
+show(a(A), O0, O) :- true | atom_text(A, O0, O).
+show(i(I), O0, O) :- true | int(I, O0, O).
+show(fl(F), O0, O) :- true | O0 = [putwtq(floating_point(F))|O].
+show(str(S), O0, O) :- true | O0 = [putwtq(string(S))|O].
+show(s('.',[H,T]), O0, O) :- true | O0 = [putc(91)|O1], show(H, O1, O2), tail(T, O2, O).
+otherwise.
+show(s(F,As), O0, O) :- true |
+    atom_text(F, O0, O1), O1 = [putc(40)|O2], args(As, O2, O3), O3 = [putc(41)|O].
+tail(a([]), O0, O) :- true | O0 = [putc(93)|O].
+tail(s('.',[H,T]), O0, O) :- true |
+    O0 = [putc(44)|O1], show(H, O1, O2), tail(T, O2, O).
+otherwise.
+tail(X, O0, O) :- true | O0 = [putc(124)|O1], show(X, O1, O2), O2 = [putc(93)|O].
+
+args([], O0, O) :- true | O0 = O.
+args([A], O0, O) :- true | show(A, O0, O).
+args([A,B|R], O0, O) :- true |
+    show(A, O0, O1), O1 = [putc(44)|O2], args([B|R], O2, O).
+
+atom_text(A, O0, O) :- true |
+    atom_table:get_atom_string(A, S),
+    string_text(S, O0, O).
+
+string_text(S, O0, O) :- string(S, Len, _) | str_loop(0, Len, S, O0, O).
+
+str_loop(I, Len, _, O0, O) :- I >= Len | O0 = O.
+str_loop(I, Len, S, O0, O) :- I < Len, string_element(S, I, C) |
+    O0 = [putc(C)|O1], I1 := I + 1, str_loop(I1, Len, S, O1, O).
+
+text(S, O0, O) :- string(S, _, _) | string_text(S, O0, O).
+
+int(I, O0, O) :- I < 0 | O0 = [putc(45)|O1], J := 0 - I, int(J, O1, O).
+int(I, O0, O) :- I >= 0 | digits(I, [], Ds), codes(Ds, O0, O).
+
+digits(I, Acc, Ds) :- I < 10 | D := I + 48, Ds = [D|Acc].
+digits(I, Acc, Ds) :- I >= 10 |
+    D := (I mod 10) + 48, Q := I / 10, digits(Q, [D|Acc], Ds).
+
+codes([], O0, O) :- true | O0 = O.
+codes([C|Cs], O0, O) :- true | O0 = [putc(C)|O1], codes(Cs, O1, O).

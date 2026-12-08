@@ -1,0 +1,276 @@
+% MMB v1 container reader. It bounds slices before using offsets and
+% separates declaration framing from the proof checker.
+:- module mm0_binary.
+
+read(Bytes, Result) :- true |
+    length(Bytes, 0, Size), header(Bytes, Size, Result).
+
+length([], N, Out) :- true | Out = N.
+length([_|Rest], N, Out) :- true | Next := N + 1, length(Rest, Next, Out).
+
+header([77,77,48,66,1,Sorts,0,0,
+        A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,0,0,0,0,
+        U,V,W,X,0,0,0,0|_], Size, Result) :- Sorts =< 128 |
+    word32(A,B,C,D,Terms), word32(E,F,G,H,Theorems),
+    word32(I,J,K,L,TermAt), word32(M,N,O,P,TheoremAt),
+    word32(Q,R,S,T,ProofAt), word32(U,V,W,X,IndexAt),
+    layout(header(Sorts,Terms,Theorems,TermAt,TheoremAt,ProofAt,IndexAt),Size,Result).
+otherwise.
+header(_, _, Result) :- true | Result = error(invalid_mmb_header).
+
+% The highest byte is capped so the result fits a portable tagged integer.
+word32(A,B,C,D,Value) :- D =< 7 | Value := A + B * 256 + C * 65536 + D * 16777216.
+word32(_,_,_,D,Value) :- D > 7 | Value = overflow.
+
+layout(header(S,T,H,TermAt,TheoremAt,ProofAt,IndexAt), Size, Result) :-
+    integer(T), integer(H), integer(TermAt), integer(TheoremAt), integer(ProofAt), integer(IndexAt),
+    TermAt >= 40 + S, TermAt mod 8 =:= 0, TermAt =< ProofAt,
+    TheoremAt >= 40 + S, TheoremAt mod 8 =:= 0, TheoremAt =< ProofAt,
+    T =< (ProofAt - TermAt) / 8, H =< (ProofAt - TheoremAt) / 8,
+    ProofAt + 5 =< Size,
+    TermEnd := TermAt + 8 * T, TermEnd =< ProofAt,
+    TheoremEnd := TheoremAt + 8 * H, TheoremEnd =< ProofAt |
+    ranges(TermAt, TermEnd, TheoremAt, TheoremEnd, Overlap),
+    proof_end(IndexAt, ProofAt, Size, End),
+    layout_result(Overlap, End, header(S,T,H,TermAt,TheoremAt,ProofAt,IndexAt), Result).
+otherwise.
+layout(_, _, Result) :- true | Result = error(invalid_mmb_layout).
+
+ranges(A, B, C, D, Result) :- A < B, C < D, A < D, C < B | Result = overlap.
+otherwise.
+ranges(_, _, _, _, Result) :- true | Result = separate.
+
+proof_end(0, _, Size, Out) :- true | End := Size - 4, Out = some(End).
+proof_end(Index, Proof, Size, Out) :- Index > Proof, Index =< Size - 8, Index mod 8 =:= 0 |
+    Out = some(Index).
+otherwise.
+proof_end(_, _, _, Out) :- true | Out = none.
+
+layout_result(separate, some(End), Header, Result) :- true | Result = ok(container(Header,End)).
+otherwise.
+layout_result(_, _, _, Result) :- true | Result = error(invalid_mmb_layout).
+
+statements(Bytes, Result) :- true |
+    read(Bytes, Parsed), from_container(Parsed, Bytes, Result).
+
+from_container(error(E), _, Result) :- true | Result = error(E).
+from_container(ok(container(header(S,T,H,_,_,At,_),End)), Bytes, Result) :- true |
+    skip(At, Bytes, Proof), Remaining := End - At,
+    frames(Proof, Remaining, At, counts(S,T,H), [], Result).
+
+frames([0|_], Left, _, counts(0,0,0), Rev, Result) :- Left > 0 |
+    reverse(Rev, [], Ordered), Result = ok(Ordered).
+otherwise.
+frames([0|_], Left, At, _, _, Result) :- Left > 0 | Result = error(at(At,statement_count_mismatch)).
+otherwise.
+frames(Bytes, Remaining, At, Counts, Rev, Result) :- Remaining > 0 |
+    command(Bytes, Read), frame(Read, Remaining, At, Counts, Rev, Result).
+otherwise.
+frames(_, _, At, _, _, Result) :- true | Result = error(at(At,missing_proof_end)).
+
+command([Byte|Rest], Result) :- true |
+    Tag := Byte mod 64, Width := Byte / 64, payload(Width, Rest, Tag, Result).
+command([], Result) :- true | Result = error(truncated_command).
+
+payload(0, Rest, Tag, Result) :- true | Result = ok(Tag,0,1,Rest).
+payload(1, [A|Rest], Tag, Result) :- true | Result = ok(Tag,A,2,Rest).
+payload(2, [A,B|Rest], Tag, Result) :- true |
+    Value := A + 256 * B, Result = ok(Tag,Value,3,Rest).
+payload(3, [A,B,C,D|Rest], Tag, Result) :- true |
+    word32(A,B,C,D,Value), Result = ok(Tag,Value,5,Rest).
+otherwise.
+payload(_, _, _, Result) :- true | Result = error(truncated_command).
+
+frame(error(E), _, At, _, _, Result) :- true | Result = error(at(At,E)).
+frame(ok(Tag,Size,Header,Rest), Remaining, At, Counts, Rev, Result) :-
+    integer(Size), Size >= Header, Size < Remaining |
+    decrement(Tag, Counts, Changed), BodyLength := Size - Header,
+    frame_body(Changed, Tag, BodyLength, Rest, Remaining, At, Size, Rev, Result).
+otherwise.
+frame(_, _, At, _, _, Result) :- true | Result = error(at(At,invalid_statement_size)).
+
+decrement(4, counts(S,T,H), Out) :- S > 0 | N := S - 1, Out = ok(counts(N,T,H)).
+decrement(Tag, counts(S,T,H), Out) :- Tag =:= 5, T > 0 | N := T - 1, Out = ok(counts(S,N,H)).
+decrement(Tag, counts(S,T,H), Out) :- Tag =:= 13, T > 0 | N := T - 1, Out = ok(counts(S,N,H)).
+decrement(2, counts(S,T,H), Out) :- H > 0 | N := H - 1, Out = ok(counts(S,T,N)).
+decrement(6, counts(S,T,H), Out) :- H > 0 | N := H - 1, Out = ok(counts(S,T,N)).
+decrement(14, counts(S,T,H), Out) :- H > 0 | N := H - 1, Out = ok(counts(S,T,N)).
+otherwise.
+decrement(Tag, _, Out) :- true | Out = error(unexpected_statement(Tag)).
+
+frame_body(error(E), _, _, _, _, At, _, _, Result) :- true | Result = error(at(At,E)).
+frame_body(ok(Counts), Tag, Length, Bytes, Remaining, At, Size, Rev, Result) :- true |
+    take(Length, Bytes, Body, After), Next := At + Size, Left := Remaining - Size,
+    frames(After, Left, Next, Counts, [statement(At,Tag,Body)|Rev], Result).
+
+skip(0, Bytes, Out) :- true | Out = Bytes.
+skip(N, [_|Rest], Out) :- N > 0 | Next := N - 1, skip(Next, Rest, Out).
+
+take(0, Bytes, Body, After) :- true | Body = [], After = Bytes.
+take(N, [B|Rest], Body, After) :- N > 0 |
+    Next := N - 1, Body = [B|Tail], take(Next, Rest, Tail, After).
+
+reverse([], Acc, Out) :- true | Out = Acc.
+reverse([X|Xs], Acc, Out) :- true | reverse(Xs, [X|Acc], Out).
+
+% Table records remain indexed by their order in each table. No proof
+% or index bytes can be used as argument descriptors.
+tables(Bytes, Result) :- true |
+    read(Bytes, Parsed), container_tables(Parsed, Bytes, Result).
+
+container_tables(error(E), _, Result) :- true | Result = error(E).
+container_tables(ok(container(header(S,T,H,TermAt,TheoremAt,ProofAt,_),_)), Bytes, Result) :- true |
+    skip(40, Bytes, SortBytes), sort_records(S, SortBytes, 0, Sorts),
+    skip(TermAt, Bytes, TermBytes), skip(TheoremAt, Bytes, TheoremBytes),
+    TermEnd := TermAt + 8 * T, TheoremEnd := TheoremAt + 8 * H,
+    later(TermEnd, TheoremEnd, DataAt),
+    table_records(term, T, TermBytes, 0, S, DataAt, ProofAt, Terms),
+    table_records(theorem, H, TheoremBytes, 0, S, DataAt, ProofAt, Theorems),
+    table_result(Sorts, Terms, Theorems, Result).
+
+later(A, B, Out) :- A >= B | Out = A.
+later(A, B, Out) :- A < B | Out = B.
+
+sort_records(0, _, _, Out) :- true | Out = ok([]).
+sort_records(N, [Flags|Rest], I, Out) :- N > 0, Flags < 16 |
+    Left := N - 1, Next := I + 1, sort_records(Left, Rest, Next, Tail),
+    prepend(Tail, sort(Flags), Out).
+otherwise.
+sort_records(_, _, I, Out) :- true | Out = error(at(sort(I),invalid_sort_flags)).
+
+table_records(_, 0, _, _, _, _, _, Out) :- true | Out = ok([]).
+table_records(Kind, N, [A,B,Flags,0,C,D,E,F|Rest], I, Sorts, DataAt, ProofAt, Out) :- N > 0 |
+    Arity := A + B * 256, word32(C,D,E,F,Pointer),
+    record(Kind, Flags, Arity, Pointer, Sorts, DataAt, ProofAt, Entry),
+    remaining_records(Entry, Kind, N, Rest, I, Sorts, DataAt, ProofAt, Out).
+otherwise.
+table_records(Kind, _, _, I, _, _, _, Out) :- true | Out = error(at(record(Kind,I),invalid_record)).
+
+record(term, Flags, Arity, Pointer, Sorts, DataAt, ProofAt, Out) :-
+    integer(Pointer), Pointer >= DataAt, Pointer mod 8 =:= 0, Flags mod 128 < Sorts,
+    Pointer + 8 * (Arity + 1) =< ProofAt |
+    Sort := Flags mod 128, Defined := Flags / 128,
+    Out = ok(term(Arity,Sort,Defined,Pointer)).
+record(theorem, 0, Arity, Pointer, _, DataAt, ProofAt, Out) :-
+    integer(Pointer), Pointer >= DataAt, Pointer mod 8 =:= 0,
+    Pointer + 8 * Arity < ProofAt |
+    Out = ok(theorem(Arity,Pointer)).
+otherwise.
+record(_, _, _, _, _, _, _, Out) :- true | Out = error(invalid_record).
+
+remaining_records(error(E), Kind, _, _, I, _, _, _, Out) :- true |
+    Out = error(at(record(Kind,I),E)).
+remaining_records(ok(Entry), Kind, N, Rest, I, Sorts, DataAt, ProofAt, Out) :- true |
+    Left := N - 1, Next := I + 1,
+    table_records(Kind, Left, Rest, Next, Sorts, DataAt, ProofAt, Tail),
+    prepend(Tail, Entry, Out).
+
+prepend(error(E), _, Out) :- true | Out = error(E).
+prepend(ok(Records), Record, Out) :- true | Out = ok([Record|Records]).
+
+table_result(error(E), _, _, Out) :- true | Out = error(E).
+table_result(ok(_), error(E), _, Out) :- true | Out = error(E).
+table_result(ok(_), ok(_), error(E), Out) :- true | Out = error(E).
+table_result(ok(S), ok(T), ok(H), Out) :- true | Out = ok(tables(S,T,H)).
+
+% Decode the 55-bit dependency mask as indices, without a host 64-bit word.
+% Bound arguments introduce one new index; ordinary arguments and results
+% may depend only on indices that have already been introduced.
+declarations(Bytes, Result) :- true |
+    tables(Bytes, Records), declaration_records(Records, Bytes, Result).
+
+declaration_records(error(E), _, Out) :- true | Out = error(E).
+declaration_records(ok(tables(S,T,H)), Bytes, Out) :- true |
+    length(S, 0, Sorts),
+    descriptors(T, Bytes, Sorts, 0, Terms),
+    descriptors(H, Bytes, Sorts, 0, Theorems),
+    table_result(ok(S), Terms, Theorems, Out).
+
+descriptors([], _, _, _, Out) :- true | Out = ok([]).
+descriptors([Record|Rest], Bytes, Sorts, I, Out) :- true |
+    descriptor(Record, Bytes, Sorts, Detail),
+    descriptor_next(Detail, Record, Rest, Bytes, Sorts, I, Out).
+
+descriptor_next(error(E), Record, _, _, _, I, Out) :- true |
+    record_kind(Record, Kind), Out = error(at(record(Kind,I),E)).
+descriptor_next(ok(Detail), _, Rest, Bytes, Sorts, I, Out) :- true |
+    Next := I + 1, descriptors(Rest, Bytes, Sorts, Next, Tail),
+    prepend(Tail, Detail, Out).
+
+record_kind(term(_,_,_,_), Kind) :- true | Kind = term.
+record_kind(theorem(_,_), Kind) :- true | Kind = theorem.
+
+descriptor(term(Arity,Sort,Defined,At), Bytes, Sorts, Out) :- true |
+    skip(At, Bytes, Input), arguments(Arity, Input, Sorts, 0, Parsed),
+    term_descriptor(Parsed, Sort, Defined, At, Arity, Sorts, Out).
+descriptor(theorem(Arity,At), Bytes, Sorts, Out) :- true |
+    skip(At, Bytes, Input), arguments(Arity, Input, Sorts, 0, Parsed),
+    theorem_descriptor(Parsed, At, Arity, Out).
+
+term_descriptor(error(E), _, _, _, _, _, Out) :- true | Out = error(E).
+term_descriptor(ok(Args,Bound,Rest), Sort, Defined, At, Arity, Sorts, Out) :- true |
+    argument(Rest, Sorts, Arg, _), End := At + 8 * (Arity + 1),
+    return_descriptor(Arg, Sort, Bound, Defined, End, Args, Out).
+
+return_descriptor(ok(arg(Sort,free,Deps)), Sort, Bound, Defined, End, Args, Out) :- true |
+    earlier(Deps, Bound, Valid), return_checked(Valid, Sort, Deps, Defined, End, Args, Out).
+otherwise.
+return_descriptor(_, _, _, _, _, _, Out) :- true | Out = error(invalid_return_descriptor).
+
+return_checked(true, Sort, Deps, Defined, End, Args, Out) :- true |
+    Out = ok(term_decl(Args,arg(Sort,free,Deps),Defined,End)).
+return_checked(false, _, _, _, _, _, Out) :- true | Out = error(invalid_return_dependency).
+
+theorem_descriptor(error(E), _, _, Out) :- true | Out = error(E).
+theorem_descriptor(ok(Args,_,_), At, Arity, Out) :- true |
+    Start := At + 8 * Arity, Out = ok(theorem_decl(Args,Start)).
+
+arguments(0, Rest, _, Bound, Out) :- true | Out = ok([],Bound,Rest).
+arguments(N, Input, Sorts, Bound, Out) :- N > 0 |
+    argument(Input, Sorts, Arg, Rest),
+    argument_scope(Arg, Bound, Scope), Next := N - 1,
+    more_arguments(Scope, Arg, Next, Rest, Sorts, Out).
+
+argument([A,B,C,D,E,F,G,S|Rest], Sorts, Out, Tail) :- G < 128, S mod 128 < Sorts |
+    Sort := S mod 128, Flag := S / 128,
+    mask_bytes([A,B,C,D,E,F,G], 0, Deps, []), argument_flag(Flag, Mode),
+    Out = ok(arg(Sort,Mode,Deps)), Tail = Rest.
+otherwise.
+argument(_, _, Out, Tail) :- true | Out = error(invalid_argument_descriptor), Tail = [].
+
+argument_flag(0, Out) :- true | Out = free.
+argument_flag(1, Out) :- true | Out = bound.
+
+mask_bytes([], _, Out, Tail) :- true | Out = Tail.
+mask_bytes([B|Rest], I, Out, Tail) :- true |
+    mask_bits(B, I, Out, More),
+    Next := I + 8, mask_bytes(Rest, Next, More, Tail).
+
+mask_bits(0, _, Out, Tail) :- true | Out = Tail.
+mask_bits(B, I, Out, Tail) :- B > 0 |
+    Remaining := B / 2, Bit := B mod 2, Next := I + 1,
+    mask_bit(Bit, I, Out, More), mask_bits(Remaining, Next, More, Tail).
+
+mask_bit(0, _, Out, More) :- true | Out = More.
+mask_bit(1, I, Out, More) :- true | Out = [I|More].
+
+argument_scope(error(E), _, Out) :- true | Out = error(E).
+argument_scope(ok(arg(_,bound,[I])), I, Out) :- true | Next := I + 1, Out = ok(Next).
+argument_scope(ok(arg(_,free,Deps)), Bound, Out) :- true |
+    earlier(Deps, Bound, Valid), free_scope(Valid, Bound, Out).
+otherwise.
+argument_scope(_, _, Out) :- true | Out = error(invalid_bound_dependency).
+
+earlier([], _, Out) :- true | Out = true.
+earlier([I|Rest], Bound, Out) :- I < Bound | earlier(Rest, Bound, Out).
+earlier([I|_], Bound, Out) :- I >= Bound | Out = false.
+
+free_scope(true, Bound, Out) :- true | Out = ok(Bound).
+free_scope(false, _, Out) :- true | Out = error(invalid_argument_dependency).
+
+more_arguments(error(E), _, _, _, _, Out) :- true | Out = error(E).
+more_arguments(ok(Bound), ok(Arg), N, Rest, Sorts, Out) :- true |
+    arguments(N, Rest, Sorts, Bound, Parsed), prepend_argument(Parsed, Arg, Out).
+
+prepend_argument(error(E), _, Out) :- true | Out = error(E).
+prepend_argument(ok(Args,Bound,Rest), Arg, Out) :- true | Out = ok([Arg|Args],Bound,Rest).

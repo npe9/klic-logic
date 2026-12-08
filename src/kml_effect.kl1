@@ -1,0 +1,91 @@
+% May-effects of evaluating a bootstrap expression. The four flags mark
+% store access, an escaping exception, divergence, and an evaluator error.
+% A closure's body is latent. Unknown applications conservatively have
+% every effect. This analysis also applies to untyped bootstrap input.
+:- module kml_effect.
+
+analyze(Expr, Effects) :- true | effects(Expr, [], Effects).
+
+pure_total(Expr, Result) :- true |
+    analyze(Expr, Effects), is_pure_total(Effects, Result).
+
+is_pure_total(effect(no,no,no,no), Result) :- true | Result = yes.
+otherwise.
+is_pure_total(_, Result) :- true | Result = no.
+
+effects(literal(_), _, Out) :- true | Out = effect(no,no,no,no).
+effects(var(Name), Scope, Out) :- true |
+    in_scope(Name, Scope, Bound), Out = effect(no,no,no,Bound).
+effects(lambda(_,_), _, Out) :- true | Out = effect(no,no,no,no).
+effects(let(Name,E,Body), Scope, Out) :- true |
+    effects(E, Scope, First), effects(Body, [Name|Scope], Rest), combine(First, Rest, Out).
+effects(let_rec(Name,_,_,Body), Scope, Out) :- true |
+    effects(Body, [Name|Scope], Out).
+effects(apply(lambda(Name,Body),Arg), Scope, Out) :- true |
+    effects(Arg, Scope, First), effects(Body, [Name|Scope], Rest),
+    combine(First, Rest, Out).
+otherwise.
+effects(apply(_,_), _, Out) :- true | Out = effect(yes,yes,yes,yes).
+effects(ctor(_,Fields), Scope, Out) :- true | field_effects(Fields, Scope, Out).
+effects(match(E,Arms), Scope, Out) :- true |
+    effects(E, Scope, Subject), arm_effects(Arms, Scope, Branches),
+    combine(Subject, Branches, Before),
+    combine(Before, effect(no,no,no,yes), Out).
+effects(ref(E), Scope, Out) :- true |
+    effects(E, Scope, Input), combine(Input, effect(yes,no,no,no), Out).
+effects(deref(E), Scope, Out) :- true |
+    effects(E, Scope, Input), combine(Input, effect(yes,no,no,yes), Out).
+effects(assign(Ref,E), Scope, Out) :- true |
+    effects(Ref, Scope, Target), effects(E, Scope, Value), combine(Target, Value, Input),
+    combine(Input, effect(yes,no,no,yes), Out).
+effects(raise(E), Scope, Out) :- true |
+    effects(E, Scope, Input), combine(Input, effect(no,yes,no,no), Out).
+effects(handle(E,Name,Handler), Scope, Out) :- true |
+    effects(E, Scope, Protected), handle_effect(Protected, Name, Handler, Scope, Out).
+effects(seq(E,Body), Scope, Out) :- true |
+    effects(E, Scope, First), effects(Body, Scope, Rest), combine(First, Rest, Out).
+otherwise.
+effects(_, _, Out) :- true | Out = effect(yes,yes,yes,yes).
+
+% "yes" here means a possible lookup error.
+in_scope(_, [], Out) :- true | Out = yes.
+in_scope(Name, [Name|_], Out) :- true | Out = no.
+otherwise.
+in_scope(Name, [_|Scope], Out) :- true | in_scope(Name, Scope, Out).
+
+field_effects([], _, Out) :- true | Out = effect(no,no,no,no).
+field_effects([E|Es], Scope, Out) :- true |
+    effects(E, Scope, First), field_effects(Es, Scope, Rest), combine(First, Rest, Out).
+otherwise.
+field_effects(_, _, Out) :- true | Out = effect(yes,yes,yes,yes).
+
+arm_effects([], _, Out) :- true | Out = effect(no,no,no,no).
+arm_effects([arm(P,Body)|Rest], Scope, Out) :- true |
+    pattern_scope(P, Scope, Local), effects(Body, Local, Branch),
+    arm_effects(Rest, Scope, Tail), combine(Branch, Tail, Out).
+otherwise.
+arm_effects(_, _, Out) :- true | Out = effect(yes,yes,yes,yes).
+
+pattern_scope(bind(Name), Scope, Out) :- true | Out = [Name|Scope].
+pattern_scope(ctor(_,Fields), Scope, Out) :- true | pattern_fields(Fields, Scope, Out).
+otherwise.
+pattern_scope(_, Scope, Out) :- true | Out = Scope.
+
+pattern_fields([], Scope, Out) :- true | Out = Scope.
+pattern_fields([P|Ps], Scope, Out) :- true |
+    pattern_scope(P, Scope, Local), pattern_fields(Ps, Local, Out).
+otherwise.
+pattern_fields(_, Scope, Out) :- true | Out = Scope.
+
+handle_effect(effect(Store,no,Loop,Error), _, _, _, Out) :- true |
+    Out = effect(Store,no,Loop,Error).
+handle_effect(effect(Store,yes,Loop,Error), Name, Handler, Scope, Out) :- true |
+    effects(Handler, [Name|Scope], Recovery),
+    combine(effect(Store,no,Loop,Error), Recovery, Out).
+
+combine(effect(A,B,C,D), effect(E,F,G,H), Out) :- true |
+    either(A,E,Store), either(B,F,Raise), either(C,G,Loop), either(D,H,Error),
+    Out = effect(Store,Raise,Loop,Error).
+
+either(yes, _, Out) :- true | Out = yes.
+either(no, Value, Out) :- true | Out = Value.

@@ -1,0 +1,1018 @@
+% datalog.kl1 -- bottom-up Datalog with stratified negation.
+%
+% Evaluation is semi-naive: a round joins the *delta* of one body literal
+% against the full relations of the others, for each choice of that literal.
+% Every (rule, delta-literal) pair is an independent KL1 goal -- they run
+% concurrently and their outputs are spliced with difference lists in a fixed
+% order, so the result is deterministic.
+%
+%   Full  = [r(Pred, Tuples, Set, Columns)...]   Set: hash-bucket trie (subst.kl1)
+%   Delta = [d(Pred, Tuples)...]
+%   Rule  = rule(Head, Pos, Neg, Tests, NVars)
+%
+% Tuples are lists of ground term.kl1 terms.
+
+:- module datalog.
+
+%% ------------------------------------------------------------ compilation
+% compile(+ClauseTerm, +NVars, -Rule)
+compile(s(':-',[H,B]), NV, R) :- true |
+    conj(B, Gs, []), classify(Gs, Pos, Neg, Ts), R = rule(H, Pos, Neg, Ts, NV).
+otherwise.
+compile(H, NV, R) :- true | R = rule(H, [], [], [], NV).
+
+conj(s(',',[A,B]), G0, G) :- true | conj(A, G0, G1), conj(B, G1, G).
+otherwise.
+conj(X, G0, G) :- true | G0 = [X|G].
+
+classify([], P, N, T) :- true | P = [], N = [], T = [].
+classify([s('\\+',[A])|Gs], P, N, T) :- true | N = [A|N1], classify(Gs, P, N1, T).
+classify([s('\\=',[X,Y])|Gs], P, N, T) :- true | T = [t('\\=',X,Y)|T1], classify(Gs, P, N, T1).
+classify([s('<',[X,Y])|Gs], P, N, T) :- true | T = [t('<',X,Y)|T1], classify(Gs, P, N, T1).
+classify([s('>',[X,Y])|Gs], P, N, T) :- true | T = [t('>',X,Y)|T1], classify(Gs, P, N, T1).
+classify([s('=<',[X,Y])|Gs], P, N, T) :- true | T = [t('=<',X,Y)|T1], classify(Gs, P, N, T1).
+classify([s('>=',[X,Y])|Gs], P, N, T) :- true | T = [t('>=',X,Y)|T1], classify(Gs, P, N, T1).
+classify([s('=:=',[X,Y])|Gs], P, N, T) :- true | T = [t('=:=',X,Y)|T1], classify(Gs, P, N, T1).
+classify([s('=\\=',[X,Y])|Gs], P, N, T) :- true | T = [t('=\\=',X,Y)|T1], classify(Gs, P, N, T1).
+otherwise.
+classify([G|Gs], P, N, T) :- true | P = [G|P1], classify(Gs, P1, N, T).
+
+% atom Head/Literal -> predicate name and argument list
+lit(s(F,As), P, Args) :- true | P = F, Args = As.
+lit(a(F), P, Args) :- true | P = F, Args = [].
+
+%% ------------------------------------------------------------ stratification
+% strata(+Rules, -Result): Result = ok(ListOfRuleLists) | error(unstratifiable)
+strata(Rules, Result) :- true |
+    count(Rules, 0, K), K1 := K + 1,
+    relax(Rules, [], K1, Lv, Ok),
+    group_by_level(Ok, Rules, Lv, Result).
+
+signature(L, Sig) :- true |
+    lit(L, P, Args), count(Args, 0, Arity), Sig = sig(P,Arity).
+
+relax(Rules, Lv0, Fuel, Lv, Ok) :- true |
+    pass(Rules, Lv0, Lv1),
+    relax_next(Lv0, Lv1, Rules, Fuel, Lv, Ok).
+
+relax_next(Lv, Lv1, Rules, Fuel, Out, Ok) :- true |
+    same(Lv, Lv1, Eq), relax_decide(Eq, Lv1, Rules, Fuel, Out, Ok).
+
+relax_decide(true, Lv1, _, _, Out, Ok) :- true | Out = Lv1, Ok = yes.
+relax_decide(false, _, _, 0, Out, Ok) :- true | Out = [], Ok = no.
+relax_decide(false, Lv1, Rules, Fuel, Out, Ok) :- Fuel > 0 |
+    F1 := Fuel - 1, relax(Rules, Lv1, F1, Out, Ok).
+
+same(A, B, R) :- compare(A, B, C), C =:= 0 | R = true.
+otherwise.
+same(_, _, R) :- true | R = false.
+
+pass([], Lv, Out) :- true | Out = Lv.
+pass([rule(H,Pos,Neg,_,_)|Rs], Lv, Out) :- true |
+    signature(H, HP),
+    level_of(Lv, HP, L0),
+    need(Pos, Lv, 0, L0, L1),
+    need(Neg, Lv, 1, L1, L2),
+    set_level(Lv, HP, L2, Lv1),
+    pass(Rs, Lv1, Out).
+
+pass([aggregate(_,P,G,R,K)|Rs], Lv, Out) :- true |
+    Arity := K + 1,
+    level_of(Lv, sig(P,Arity), Current),
+    level_of(Lv, sig(G,K), GroupLevel), level_of(Lv, sig(R,Arity), RowLevel),
+    max(GroupLevel, RowLevel, InputLevel),
+    Required := InputLevel + 1, max(Current, Required, Level),
+    set_level(Lv, sig(P,Arity), Level, Next),
+    pass(Rs, Next, Out).
+
+need([], _, _, L, Out) :- true | Out = L.
+need([A|As], Lv, W, L0, Out) :- true |
+    signature(A, P), level_of(Lv, P, LP), R := LP + W,
+    max(L0, R, L1), need(As, Lv, W, L1, Out).
+
+max(A, B, M) :- A >= B | M = A.
+max(A, B, M) :- A < B | M = B.
+
+level_of([], _, L) :- true | L = 0.
+level_of([lv(P,L0)|_], P, L) :- true | L = L0.
+otherwise.
+level_of([_|R], P, L) :- true | level_of(R, P, L).
+
+set_level([], P, L, Out) :- true | Out = [lv(P,L)].
+set_level([lv(P,_)|R], P, L, Out) :- true | Out = [lv(P,L)|R].
+otherwise.
+set_level([X|R], P, L, Out) :- true | Out = [X|R1], set_level(R, P, L, R1).
+
+count([], A, N) :- true | N = A.
+count([_|R], A, N) :- true | A1 := A + 1, count(R, A1, N).
+
+group_by_level(no, _, _, Result) :- true | Result = error(unstratifiable).
+group_by_level(yes, Rules, Lv, Result) :- true |
+    maxlevel(Lv, 0, Top),
+    levels(0, Top, Rules, Lv, Strata),
+    Result = ok(Strata).
+
+maxlevel([], M, R) :- true | R = M.
+maxlevel([lv(_,L)|X], M, R) :- true | max(M, L, M1), maxlevel(X, M1, R).
+
+levels(I, Top, _, _, Out) :- I > Top | Out = [].
+levels(I, Top, Rules, Lv, Out) :- I =< Top |
+    at_level(Rules, I, Lv, Rs), Out = [Rs|Out1],
+    I1 := I + 1, levels(I1, Top, Rules, Lv, Out1).
+
+at_level([], _, _, Out) :- true | Out = [].
+at_level([R|Rs], I, Lv, Out) :- true |
+    definition_signature(R, P), level_of(Lv, P, L),
+    at_level_k(L, I, R, Rs, Lv, Out).
+
+definition_signature(rule(H,_,_,_,_), Sig) :- true | signature(H, Sig).
+definition_signature(aggregate(_,P,_,_,K), Sig) :- true |
+    Arity := K + 1, Sig = sig(P,Arity).
+
+at_level_k(L, I, R, Rs, Lv, Out) :- L =:= I | Out = [R|Out1], at_level(Rs, I, Lv, Out1).
+at_level_k(L, I, _, Rs, Lv, Out) :- L =\= I | at_level(Rs, I, Lv, Out).
+
+%% ------------------------------------------------------------ evaluation
+% evaluate(+Strata, +Facts, -Full)
+%   Facts = [f(Pred,Tuple)...] ; Full = [r(Pred,Tuples,Set,Columns)...]
+evaluate(Strata, Facts, Full) :- true |
+    add_facts(Facts, [], Full0, _),
+    run_strata(Strata, Full0, Full).
+
+run_strata([], Full0, Full) :- true | Full = Full0.
+run_strata([Rs|Rest], Full0, Full) :- true |
+    to_delta(Full0, D0),
+    fix(Rs, D0, Full0, Full1),
+    run_strata(Rest, Full1, Full).
+
+to_delta([], D) :- true | D = [].
+to_delta([r(P,Ts,_,_)|R], D) :- true | D = [d(P,Ts)|D1], to_delta(R, D1).
+
+fix(Rs, Delta, Full, Out) :- true |
+    derive_round(Rs, Delta, Full, Next, Delta1),
+    fix_next(Delta1, Rs, Next, Out).
+
+derive_round(Rules, Delta, Full, Next, NextDelta) :- true |
+    derive(Rules, Delta, Full, Facts, []),
+    add_facts(Facts, Full, Next, New),
+    group(New, NextDelta).
+
+fix_next([], _, Full, Out) :- true | Out = Full.
+fix_next([D|Ds], Rs, Full, Out) :- true | fix(Rs, [D|Ds], Full, Out).
+
+% derive: every rule, every positive literal as the delta literal
+derive([], _, _, O0, O) :- true | O0 = O.
+derive([R|Rs], Delta, Full, O0, O) :- true |
+    variants(R, Delta, Full, O0, O1),
+    derive(Rs, Delta, Full, O1, O).
+
+variants(rule(H,Pos,Neg,Ts,NV), Delta, Full, O0, O) :- true |
+    start_variants(Pos, rule(H,Pos,Neg,Ts,NV), Delta, Full, O0, O).
+variants(proof_rule(ID,H,Pos), Delta, Full, O0, O) :- true |
+    start_variants(Pos, proof_rule(ID,H,Pos), Delta, Full, O0, O).
+
+start_variants([], R, _, Full, O0, O) :- true | finish(R, Full, [], O0, O).
+start_variants([L|Ls], R, Delta, Full, O0, O) :- true |
+    variants([L|Ls], 0, [L|Ls], R, Delta, Full, O0, O).
+
+variants([], _, _, _, _, _, O0, O) :- true | O0 = O.
+variants([_|More], I, Pos, R, Delta, Full, O0, O) :- true |
+    select_delta(I, Pos, L, Rest),
+    lit(L, P, Args),
+    find_delta(Delta, P, Ts),
+    scan(Ts, Args, Rest, Full, [], R, O0, O1),
+    I1 := I + 1,
+    variants(More, I1, Pos, R, Delta, Full, O1, O).
+
+% Start each variant from its delta, then use bound columns in full joins.
+select_delta(0, [L|Ls], Selected, Rest) :- true | Selected = L, Rest = Ls.
+select_delta(I, [L|Ls], Selected, Rest) :- I > 0 |
+    Next := I - 1, Rest = [L|Tail], select_delta(Next, Ls, Selected, Tail).
+
+eval([], Full, S, R, O0, O) :- true | finish(R, Full, S, O0, O).
+eval([L|Ls], Full, S, ordered_rule(R), O0, O) :- true |
+    lit(L, P, Args),
+    find_columns(Full, P, All, Columns),
+    candidates(Args, Columns, S, Choice),
+    ordered_candidates(Choice, All, Tuples),
+    scan(Tuples, Args, Ls, Full, S, ordered_rule(R), O0, O).
+otherwise.
+eval([L|Ls], Full, S, R, O0, O) :- true |
+    plan_join([L|Ls], Full, S, Plan),
+    execute_join(Plan, [L|Ls], Full, S, R, O0, O).
+
+ordered_candidates(unindexed, All, Tuples) :- true | Tuples = All.
+ordered_candidates(indexed_rows(Rows), _, Tuples) :- true | Tuples = Rows.
+
+% Prefer the first literal with an available index. If none is bound yet,
+% scan the first literal in source order to obtain new bindings.
+plan_join([], _, _, Plan) :- true | Plan = scan_first.
+plan_join([L|Ls], Full, S, Plan) :- true |
+    lit(L, P, Args), find_columns(Full, P, _, Columns),
+    candidates(Args, Columns, S, Choice),
+    plan_next(Choice, L, Args, Ls, Full, S, Plan).
+
+plan_next(indexed_rows(Ts), _, Args, Ls, _, _, Plan) :- true |
+    Plan = join(Args, Ts, Ls).
+plan_next(unindexed, L, _, Ls, Full, S, Plan) :- true |
+    plan_join(Ls, Full, S, Later), keep_literal(Later, L, Plan).
+
+keep_literal(scan_first, _, Plan) :- true | Plan = scan_first.
+keep_literal(join(Args, Ts, Rest), L, Plan) :- true |
+    Plan = join(Args, Ts, [L|Rest]).
+
+execute_join(scan_first, [L|Ls], Full, S, R, O0, O) :- true |
+    lit(L, P, Args), find_full(Full, P, Ts),
+    scan(Ts, Args, Ls, Full, S, R, O0, O).
+execute_join(join(Args, Ts, Ls), _, Full, S, R, O0, O) :- true |
+    scan(Ts, Args, Ls, Full, S, R, O0, O).
+
+find_columns([], _, Ts, Columns) :- true | Ts = [], Columns = [].
+find_columns([r(P,Ts,_,Columns)|_], P, Out, Indexes) :- true |
+    Out = Ts, Indexes = Columns.
+otherwise.
+find_columns([_|Rs], P, Ts, Columns) :- true | find_columns(Rs, P, Ts, Columns).
+
+candidates([], _, _, Choice) :- true | Choice = unindexed.
+candidates([_|_], [], _, Choice) :- true | Choice = unindexed.
+candidates([Arg|Args], [Column|Columns], S, Choice) :- true |
+    subst:resolve(Arg, S, Value),
+    ground_term(Value, Ground),
+    choose_column(Ground, Column, Value, Args, Columns, S, Choice).
+
+choose_column(true, indexed(Index), Value, _, _, _, Choice) :-
+    hash(Value, Hash), Key := Hash mod 65536 |
+    subst:lookup(Key, Index, Bucket), column_rows(Bucket, Ts),
+    Choice = indexed_rows(Ts).
+otherwise.
+choose_column(_, _, _, Args, Columns, S, Choice) :- true |
+    candidates(Args, Columns, S, Choice).
+
+column_rows(none, Ts) :- true | Ts = [].
+column_rows(some(Rows), Ts) :- true | Ts = Rows.
+
+find_delta([], _, Ts) :- true | Ts = [].
+find_delta([d(P,T)|_], P, Ts) :- true | Ts = T.
+otherwise.
+find_delta([_|R], P, Ts) :- true | find_delta(R, P, Ts).
+
+find_full([], _, Ts) :- true | Ts = [].
+find_full([r(P,T,_,_)|_], P, Ts) :- true | Ts = T.
+otherwise.
+find_full([_|R], P, Ts) :- true | find_full(R, P, Ts).
+
+scan([], _, _, _, _, _, O0, O) :- true | O0 = O.
+scan([T|Ts], Args, Ls, Full, S, R, O0, O) :- true |
+    subst:unify_list(Args, T, S, S1),
+    matched(S1, Ls, Full, R, O0, O1),
+    scan(Ts, Args, Ls, Full, S, R, O1, O).
+
+matched(fail, _, _, _, O0, O) :- true | O0 = O.
+otherwise.
+matched(S1, Ls, Full, R, O0, O) :- true | eval(Ls, Full, S1, R, O0, O).
+
+% negations and tests, then emit the head
+finish(rule(H,_,Neg,Ts,_), Full, S, O0, O) :- true |
+    neg_ok(Neg, Full, S, A), tests_ok(Ts, S, B),
+    emit(A, B, H, S, O0, O).
+
+finish(ordered_rule(R), Full, S, O0, O) :- true | finish(R, Full, S, O0, O).
+
+finish(proof_rule(ID,H,Pos), _, S, O0, O) :- true |
+    resolve_fact(H, S, Fact), resolve_facts(Pos, S, Premises),
+    O0 = [step(ID,Fact,Premises)|O].
+
+resolve_fact(Literal, S, Fact) :- true |
+    lit(Literal, P, Args), subst:resolve_list(Args, S, Tuple), Fact = f(P,Tuple).
+
+resolve_facts([], _, Facts) :- true | Facts = [].
+resolve_facts([L|Ls], S, Facts) :- true |
+    Facts = [F|Fs], resolve_fact(L, S, F), resolve_facts(Ls, S, Fs).
+
+emit(true, true, H, S, O0, O) :- true |
+    lit(H, P, Args), subst:resolve_list(Args, S, Tuple),
+    O0 = [f(P,Tuple)|O].
+otherwise.
+emit(_, _, _, _, O0, O) :- true | O0 = O.
+
+neg_ok([], _, _, R) :- true | R = true.
+neg_ok([A|As], Full, S, R) :- true |
+    lit(A, P, Args), subst:resolve_list(Args, S, Tuple),
+    present(Full, P, Tuple, Found),
+    neg_next(Found, As, Full, S, R).
+
+% a negated literal may contain `_': it is existential, so match by
+% unification; ground literals take the hash-set fast path
+present(Full, P, Tuple, Found) :- true |
+    ground_list(Tuple, G), present(G, Full, P, Tuple, Found).
+
+present(true, Full, P, Tuple, Found) :- true | has_fact(Full, P, Tuple, Found).
+present(false, Full, P, Tuple, Found) :- true |
+    find_full(Full, P, Ts), any_match(Ts, Tuple, Found).
+
+any_match([], _, F) :- true | F = false.
+any_match([T|Ts], Pat, F) :- true |
+    subst:unify_list(Pat, T, [], S), any_next(S, Ts, Pat, F).
+
+any_next(fail, Ts, Pat, F) :- true | any_match(Ts, Pat, F).
+otherwise.
+any_next(_, _, _, F) :- true | F = true.
+
+ground_list([], G) :- true | G = true.
+ground_list([T|Ts], G) :- true | ground_term(T, G1), ground_next(G1, Ts, G).
+ground_next(true, Ts, G) :- true | ground_list(Ts, G).
+ground_next(false, _, G) :- true | G = false.
+
+ground_term(v(_), G) :- true | G = false.
+ground_term(s(_,As), G) :- true | ground_list(As, G).
+otherwise.
+ground_term(_, G) :- true | G = true.
+
+neg_next(true, _, _, _, R) :- true | R = false.
+neg_next(false, As, Full, S, R) :- true | neg_ok(As, Full, S, R).
+
+tests_ok([], _, R) :- true | R = true.
+tests_ok([t(Op,X,Y)|Ts], S, R) :- true |
+    comparison_kind(Op, X, Y, Kind),
+    compare_values(Kind, Op, X, Y, S, Ok),
+    tests_next(Ok, Ts, S, R).
+
+comparison_kind('=:=', _, _, Kind) :- true | Kind = arithmetic.
+comparison_kind('=\\=', _, _, Kind) :- true | Kind = arithmetic.
+otherwise.
+comparison_kind(_, X, Y, Kind) :- true |
+    arithmetic_shape(X, A), arithmetic_shape(Y, B),
+    either_arithmetic(A, B, Kind).
+
+arithmetic_shape(s(Op,[_,_]), Yes) :- true | arithmetic_operator(Op, Yes).
+otherwise.
+arithmetic_shape(_, Yes) :- true | Yes = false.
+
+either_arithmetic(true, _, Kind) :- true | Kind = arithmetic.
+either_arithmetic(false, true, Kind) :- true | Kind = arithmetic.
+either_arithmetic(false, false, Kind) :- true | Kind = ordinary.
+
+compare_values(ordinary, Op, X, Y, S, Ok) :- true |
+    subst:resolve(X, S, X1), subst:resolve(Y, S, Y1),
+    tcmp(X1, Y1, C), test_op(Op, C, Ok).
+compare_values(arithmetic, Op, X, Y, S, Ok) :- true |
+    eval_integer(X, S, A), eval_integer(Y, S, B),
+    compare_integers(A, B, Op, Ok).
+
+compare_integers(ok(A), ok(B), Op, Ok) :- true |
+    C := A - B, test_op(Op, C, Ok).
+otherwise.
+compare_integers(_, _, _, Ok) :- true | Ok = false.
+
+arithmetic_operator('+', Yes) :- true | Yes = true.
+arithmetic_operator('-', Yes) :- true | Yes = true.
+arithmetic_operator('*', Yes) :- true | Yes = true.
+arithmetic_operator('//', Yes) :- true | Yes = true.
+arithmetic_operator(rem, Yes) :- true | Yes = true.
+otherwise.
+arithmetic_operator(_, Yes) :- true | Yes = false.
+
+eval_integer(i(N), _, Result) :- true | checked_integer(N, Result).
+eval_integer(v(ID), S, Result) :- true |
+    subst:walk(v(ID), S, Value), integer_binding(Value, Result).
+eval_integer(s(Op,[X,Y]), S, Result) :- true |
+    eval_integer(X, S, A), eval_integer(Y, S, B),
+    arithmetic_values(Op, A, B, Result).
+otherwise.
+eval_integer(_, _, Result) :- true | Result = undefined.
+
+integer_binding(i(N), Result) :- true | checked_integer(N, Result).
+otherwise.
+integer_binding(_, Result) :- true | Result = undefined.
+
+checked_integer(N, Result) :- integer(N), N >= -268435455, N =< 268435455 |
+    Result = ok(N).
+otherwise.
+checked_integer(_, Result) :- true | Result = undefined.
+
+arithmetic_values('+', ok(A), ok(B), Result) :- true |
+    N := A + B, checked_integer(N, Result).
+arithmetic_values('-', ok(A), ok(B), Result) :- true |
+    N := A - B, checked_integer(N, Result).
+arithmetic_values('*', ok(A), ok(B), Result) :- true |
+    magnitude(A, MA), magnitude(B, MB), multiply(MA, MB, A, B, Result).
+arithmetic_values('//', ok(A), ok(B), Result) :- B =\= 0 |
+    truncate_quotient(A, B, Q), Result = ok(Q).
+arithmetic_values(rem, ok(A), ok(B), Result) :- B =\= 0 |
+    truncate_quotient(A, B, Q), R := A - Q * B, Result = ok(R).
+otherwise.
+arithmetic_values(_, _, _, Result) :- true | Result = undefined.
+
+multiply(_, 0, _, _, Result) :- true | Result = ok(0).
+multiply(MA, MB, A, B, Result) :- MB > 0, Limit := 268435455 / MB, MA =< Limit |
+    N := A * B, Result = ok(N).
+otherwise.
+multiply(_, _, _, _, Result) :- true | Result = undefined.
+
+magnitude(N, M) :- N >= 0 | M = N.
+magnitude(N, M) :- N < 0 | M := 0 - N.
+
+truncate_quotient(A, B, Q) :- true |
+    magnitude(A, MA), magnitude(B, MB), U := MA / MB,
+    signed_quotient(A, B, U, Q).
+
+signed_quotient(A, B, U, Q) :- A < 0, B > 0 | Q := 0 - U.
+signed_quotient(A, B, U, Q) :- A >= 0, B < 0 | Q := 0 - U.
+otherwise.
+signed_quotient(_, _, U, Q) :- true | Q = U.
+
+tests_next(true, Ts, S, R) :- true | tests_ok(Ts, S, R).
+tests_next(false, _, _, R) :- true | R = false.
+
+test_op('=:=', C, Ok) :- C =:= 0 | Ok = true.
+test_op('=\\=', C, Ok) :- C =\= 0 | Ok = true.
+test_op('\\=', C, Ok) :- C =\= 0 | Ok = true.
+test_op('<', C, Ok) :- C < 0 | Ok = true.
+test_op('>', C, Ok) :- C > 0 | Ok = true.
+test_op('=<', C, Ok) :- C =< 0 | Ok = true.
+test_op('>=', C, Ok) :- C >= 0 | Ok = true.
+otherwise.
+test_op(_, _, Ok) :- true | Ok = false.
+
+%% ------------------------------------------------------------ relations
+% add_facts(+Facts, +Full0, -Full, -New)   New = facts that were not present
+add_facts([], Full, Out, New) :- true | Out = Full, New = [].
+add_facts([f(P,T)|Fs], Full, Out, New) :- true |
+    add_fact(Full, P, T, Full1, IsNew),
+    added(IsNew, P, T, New, New1),
+    add_facts(Fs, Full1, Out, New1).
+
+added(true, P, T, New, New1) :- true | New = [f(P,T)|New1].
+added(false, _, _, New, New1) :- true | New = New1.
+
+has_fact(Full, P, T, Found) :- true | find_set(Full, P, Set), in_set(Set, T, Found).
+
+find_set([], _, Set) :- true | Set = [].
+find_set([r(P,_,S,_)|_], P, Set) :- true | Set = S.
+otherwise.
+find_set([_|R], P, Set) :- true | find_set(R, P, Set).
+
+in_set(Set, T, Found) :- hash(T, H0), H := H0 mod 65536 |
+    subst:lookup(H, Set, R), in_bucket(R, T, Found).
+
+in_bucket(none, _, F) :- true | F = false.
+in_bucket(some(B), T, F) :- true | memb(B, T, F).
+
+memb([], _, F) :- true | F = false.
+memb([X|_], T, F) :- compare(X, T, C), C =:= 0 | F = true.
+otherwise.
+memb([_|R], T, F) :- true | memb(R, T, F).
+
+add_fact([], P, T, Out, IsNew) :- true |
+    insert(T, [], Set), index_tuple(T, T, [], Columns),
+    Out = [r(P,[T],Set,Columns)], IsNew = true.
+add_fact([r(P,Ts,Set,Columns)|R], P, T, Out, IsNew) :- true |
+    in_set(Set, T, Found),
+    add_here(Found, P, T, Ts, Set, Columns, R, Out, IsNew).
+otherwise.
+add_fact([X|R], P, T, Out, IsNew) :- true |
+    Out = [X|R1], add_fact(R, P, T, R1, IsNew).
+
+add_here(true, P, _, Ts, Set, Columns, R, Out, IsNew) :- true |
+    Out = [r(P,Ts,Set,Columns)|R], IsNew = false.
+add_here(false, P, T, Ts, Set, Columns, R, Out, IsNew) :- true |
+    insert(T, Set, Set1), index_tuple(T, T, Columns, Columns1),
+    Out = [r(P,[T|Ts],Set1,Columns1)|R], IsNew = true.
+
+% Short rows cannot match a pattern that reaches a missing column.
+% Disable a column if a legacy input stores an unbound logical variable in it.
+index_tuple([], _, Columns, Out) :- true | Out = Columns.
+index_tuple([V|Vs], T, [], Out) :- true |
+    Out = [Column|Rest], index_value(V, T, indexed([]), Column),
+    index_tuple(Vs, T, [], Rest).
+index_tuple([V|Vs], T, [Old|Columns], Out) :- true |
+    Out = [Column|Rest], index_value(V, T, Old, Column),
+    index_tuple(Vs, T, Columns, Rest).
+
+index_value(_, _, disabled, Out) :- true | Out = disabled.
+index_value(V, T, indexed(Index), Out) :- true |
+    ground_term(V, Ground), put_column(Ground, V, T, Index, Out).
+
+put_column(false, _, _, _, Out) :- true | Out = disabled.
+put_column(true, Value, T, Index, Out) :- hash(Value, Hash), Key := Hash mod 65536 |
+    subst:lookup(Key, Index, Bucket), column_rows(Bucket, Rows),
+    Out = indexed(Next), subst:bind(Key, [T|Rows], Index, Next).
+
+insert(T, Set, Set1) :- hash(T, H0), H := H0 mod 65536 |
+    subst:lookup(H, Set, R), ins_bucket(R, H, T, Set, Set1).
+
+ins_bucket(none, H, T, Set, Set1) :- true | subst:bind(H, [T], Set, Set1).
+ins_bucket(some(B), H, T, Set, Set1) :- true | subst:bind(H, [T|B], Set, Set1).
+
+% group(+NewFacts, -Delta): bucket new facts by predicate
+group([], D) :- true | D = [].
+group([f(P,T)|Fs], D) :- true | group(Fs, D0), put_delta(D0, P, T, D).
+
+put_delta([], P, T, D) :- true | D = [d(P,[T])].
+put_delta([d(P,Ts)|R], P, T, D) :- true | D = [d(P,[T|Ts])|R].
+otherwise.
+put_delta([X|R], P, T, D) :- true | D = [X|R1], put_delta(R, P, T, R1).
+
+%% ------------------------------------------------------------ ordering
+% tcmp(+A, +B, -C): total order on ground terms; atoms by *text*, so printed
+% models are alphabetical rather than in atom-table order.
+tcmp(i(X), i(Y), C) :- X < Y | C = -1.
+tcmp(i(X), i(Y), C) :- X =:= Y | C = 0.
+tcmp(i(X), i(Y), C) :- X > Y | C = 1.
+tcmp(i(_), a(_), C) :- true | C = -1.
+tcmp(i(_), s(_,_), C) :- true | C = -1.
+tcmp(a(_), i(_), C) :- true | C = 1.
+tcmp(a(X), a(Y), C) :- true |
+    atom_table:get_atom_string(X, SX), atom_table:get_atom_string(Y, SY),
+    tcmp_str(SX, SY, C).
+tcmp(a(_), s(_,_), C) :- true | C = -1.
+
+tcmp(s(_,_), i(_), C) :- true | C = 1.
+tcmp(s(_,_), a(_), C) :- true | C = 1.
+tcmp(s(F,As), s(G,Bs), C) :- true |
+    tcmp(a(F), a(G), C0), tcmp_args(C0, As, Bs, C).
+tcmp(fl(X), fl(Y), C) :- true | tcmp_str(X, Y, C).
+tcmp(str(X), str(Y), C) :- true | tcmp_str(X, Y, C).
+otherwise.
+tcmp(A, B, C) :- true |
+    term_rank(A, X), term_rank(B, Y), compare_rank(X, Y, A, B, C).
+
+compare_rank(5, 5, A, B, C) :- true | tcmp_str(A, B, C).
+otherwise.
+compare_rank(X, Y, _, _, C) :- true | C := X - Y.
+
+% Preserve the original order for integers, atoms and compounds.
+term_rank(i(_), Rank) :- true | Rank = 0.
+term_rank(fl(_), Rank) :- true | Rank = 1.
+term_rank(a(_), Rank) :- true | Rank = 2.
+term_rank(str(_), Rank) :- true | Rank = 3.
+term_rank(s(_,_), Rank) :- true | Rank = 4.
+otherwise.
+term_rank(_, Rank) :- true | Rank = 5.
+
+tcmp_str(X, Y, C) :- compare(X, Y, C0), C0 < 0 | C = -1.
+tcmp_str(X, Y, C) :- compare(X, Y, C0), C0 =:= 0 | C = 0.
+tcmp_str(X, Y, C) :- compare(X, Y, C0), C0 > 0 | C = 1.
+
+tcmp_args(0, As, Bs, C) :- true | tcmp_list(As, Bs, C).
+otherwise.
+tcmp_args(C0, _, _, C) :- true | C = C0.
+
+tcmp_list([], [], C) :- true | C = 0.
+tcmp_list([], [_|_], C) :- true | C = -1.
+tcmp_list([_|_], [], C) :- true | C = 1.
+tcmp_list([A|As], [B|Bs], C) :- true | tcmp(A, B, C0), tcmp_next(C0, As, Bs, C).
+
+tcmp_next(0, As, Bs, C) :- true | tcmp_list(As, Bs, C).
+otherwise.
+tcmp_next(C0, _, _, C) :- true | C = C0.
+
+% sort_facts(+Facts, -Sorted): merge sort of f(P,T) by (P, T)
+sort_facts([], S) :- true | S = [].
+sort_facts([X], S) :- true | S = [X].
+sort_facts([X,Y|R], S) :- true |
+    split([X,Y|R], A, B), sort_facts(A, SA), sort_facts(B, SB), merge(SA, SB, S).
+
+split([], A, B) :- true | A = [], B = [].
+split([X|R], A, B) :- true | A = [X|A1], split(R, B, A1).
+
+merge([], B, S) :- true | S = B.
+merge([X|Xs], [], S) :- true | S = [X|Xs].
+merge([X|Xs], [Y|Ys], S) :- true |
+    X = f(PX,TX), Y = f(PY,TY),
+    tcmp(s(PX,TX), s(PY,TY), C),
+    merge_pick(C, X, Xs, Y, Ys, S).
+
+merge_pick(C, X, Xs, Y, Ys, S) :- C =< 0 | S = [X|S1], merge(Xs, [Y|Ys], S1).
+merge_pick(C, X, Xs, Y, Ys, S) :- C > 0 | S = [Y|S1], merge([X|Xs], Ys, S1).
+
+% all_facts(+Full, -Facts)
+all_facts([], F) :- true | F = [].
+all_facts([r(P,Ts,_,_)|R], F) :- true | tag(Ts, P, F, F1), all_facts(R, F1).
+
+tag([], _, F0, F) :- true | F0 = F.
+tag([T|Ts], P, F0, F) :- true | F0 = [f(P,T)|F1], tag(Ts, P, F1, F).
+
+%% ------------------------------------------------------------ validated positive API
+% evaluate_positive(+Facts, +Rules, -Result)
+% Ground KL1 input data, using f(P, Args) and rule(H, Pos, [], [], NVars).
+% Arguments are a(atom), i(integer), or v(ID) in rules; IDs are in [0,NVars).
+% Result = ok(Model) | error(invalid_fact(FactOrTail) | invalid_rule(RuleOrTail)).
+% Model is a completed snapshot. relation/3 returns sorted matching facts;
+% has_fact/4 checks a ground tuple directly in the snapshot.
+evaluate_positive(Facts, Rules, Result) :- true |
+    validate_program(positive, Facts, Rules, Status),
+    evaluate_valid(Status, Facts, Rules, Result).
+
+% The stratified API adds range-restricted negation and the existing
+% ground comparison operators. Facts and positive literals use the same data.
+evaluate_stratified(Facts, Rules, Result) :- true |
+    validate_program(stratified, Facts, Rules, Status),
+    stratified_after(Status, Facts, Rules, Result).
+
+stratified_after(ok, Facts, Rules, Result) :- true |
+    strata(Rules, Levels), evaluate_levels(Levels, Facts, Result).
+stratified_after(error(E), _, _, Result) :- true | Result = error(E).
+
+evaluate_levels(ok(Levels), Facts, Result) :- true |
+    evaluate(Levels, Facts, Model), complete_model(Model, Result).
+evaluate_levels(error(E), _, Result) :- true | Result = error(E).
+
+% evaluate_bounded(+Facts, +Rules, +Rounds, -Result)
+% Round allowance is per stratum and includes the round that proves
+% quiescence. Exhaustion returns no model, since absence is unproven.
+evaluate_bounded(Facts, Rules, Rounds, Result) :- integer(Rounds), Rounds > 0 |
+    validate_program(stratified, Facts, Rules, Status),
+    bounded_program(Status, Facts, Rules, Rounds, Result).
+otherwise.
+evaluate_bounded(_, _, _, Result) :- true | Result = error(invalid_round_limit).
+
+bounded_program(error(E), _, _, _, Result) :- true | Result = error(E).
+bounded_program(ok, Facts, Rules, Rounds, Result) :- true |
+    strata(Rules, Plan), bounded_plan(Plan, Facts, Rounds, Result).
+
+bounded_plan(error(E), _, _, Result) :- true | Result = error(E).
+bounded_plan(ok(Levels), Facts, Rounds, Result) :- true |
+    add_facts(Facts, [], Seed, _), bounded_strata(Levels, Seed, Rounds, Result).
+
+bounded_strata([], Model, _, Result) :- true | complete_model(Model, Result).
+bounded_strata([Rules|Rest], Model, Rounds, Result) :- true |
+    to_delta(Model, Delta),
+    bounded_fix(Rules, Delta, Model, Rounds, Fixed),
+    bounded_next_stratum(Fixed, Rest, Rounds, Result).
+
+bounded_next_stratum(error(E), _, _, Result) :- true | Result = error(E).
+bounded_next_stratum(ok(Model), Rest, Rounds, Result) :- true |
+    bounded_strata(Rest, Model, Rounds, Result).
+
+bounded_fix(Rules, Delta, Model, Rounds, Result) :- true |
+    derive_round(Rules, Delta, Model, Next, NextDelta),
+    bounded_round(NextDelta, Rules, Next, Rounds, Result).
+
+bounded_round([], _, Model, _, Result) :- true | Result = ok(Model).
+bounded_round([_|_], _, _, 1, Result) :- true | Result = error(rule_round_limit_exceeded).
+bounded_round([D|Ds], Rules, Model, Rounds, Result) :- Rounds > 1 |
+    Left := Rounds - 1, bounded_fix(Rules, [D|Ds], Model, Left, Result).
+
+% Evaluate already validated, pre-stratified rules, preserving the insertion
+% order of a source-order nested-loop evaluator. Indexed candidate lists
+% are subsequences of the full scans, so their order is the same.
+evaluate_ordered_levels(Levels, Facts, Rounds, Result) :- true |
+    add_facts(Facts, [], Seed, Initial),
+    prepend_all(Initial, [], Ordered),
+    ordered_levels(Levels, Seed, Ordered, Rounds, Result).
+
+ordered_levels([], _, Ordered, _, Result) :- true | Result = ok(Ordered).
+ordered_levels([Rules|Rest], Model, Ordered, Rounds, Result) :- true |
+    ordered_fix(Rules, Model, Ordered, Rounds, Fixed),
+    ordered_next_level(Fixed, Rest, Rounds, Result).
+
+ordered_next_level(error(E), _, _, Result) :- true | Result = error(E).
+ordered_next_level(ok(Model,Ordered), Rest, Rounds, Result) :- true |
+    ordered_levels(Rest, Model, Ordered, Rounds, Result).
+
+ordered_fix(Rules, Model, Ordered, Fuel, Result) :- true |
+    derive_ordered(Rules, Model, Candidates, []),
+    add_facts(Candidates, Model, Next, Insertions),
+    ordered_round(Insertions, Rules, Next, Ordered, Fuel, Result).
+
+derive_ordered([], _, Out, Tail) :- true | Out = Tail.
+derive_ordered([rule(H,Pos,Neg,Tests,NV)|Rules], Model, Out, Tail) :- true |
+    Rule = rule(H,Pos,Neg,Tests,NV),
+    eval(Pos, Model, [], ordered_rule(Rule), Out, Rest),
+    derive_ordered(Rules, Model, Rest, Tail).
+
+ordered_round([], _, Model, Ordered, _, Result) :- true | Result = ok(Model,Ordered).
+ordered_round([_|_], _, _, _, 1, Result) :- true | Result = error(rule_round_limit_exceeded).
+ordered_round([F|Fs], Rules, Model, Ordered, Fuel, Result) :- Fuel > 1 |
+    Left := Fuel - 1, prepend_all([F|Fs], Ordered, Next),
+    ordered_fix(Rules, Model, Next, Left, Result).
+
+prepend_all([], Ordered, Out) :- true | Out = Ordered.
+prepend_all([F|Fs], Ordered, Out) :- true | prepend_all(Fs, [F|Ordered], Out).
+
+validate_program(Mode, Facts, Rules, Status) :- true |
+    valid_facts(Facts, Check), validate_rules_after(Check, Mode, Rules, Status).
+
+validate_rules_after(ok, Mode, Rules, Status) :- true | valid_rules(Rules, Mode, Status).
+validate_rules_after(error(E), _, _, Status) :- true | Status = error(E).
+
+evaluate_valid(ok, Facts, Rules, Result) :- true |
+    evaluate([Rules], Facts, Model), complete_model(Model, Result).
+evaluate_valid(error(E), _, _, Result) :- true | Result = error(E).
+
+% A model is complete only once the relation store has reached the fixed point.
+complete_model(Model, Result) :- wait(Model) | Result = ok(Model).
+
+relation(Model, P, Facts) :- true |
+    find_full(Model, P, Rows), tag(Rows, P, Unsorted, []),
+    sort_facts(Unsorted, Facts).
+
+valid_facts([], Status) :- true | Status = ok.
+valid_facts([F|Fs], Status) :- true |
+    valid_fact(F, Valid), facts_next(Valid, F, Fs, Status).
+otherwise.
+valid_facts(Tail, Status) :- true | Status = error(invalid_fact(Tail)).
+
+valid_fact(f(P,Args), Valid) :- atom(P) | valid_args(Args, 0, [], _, Valid).
+otherwise.
+valid_fact(_, Valid) :- true | Valid = false.
+
+facts_next(true, _, Fs, Status) :- true | valid_facts(Fs, Status).
+facts_next(false, F, _, Status) :- true | Status = error(invalid_fact(F)).
+
+valid_rules([], _, Status) :- true | Status = ok.
+valid_rules([R|Rs], Mode, Status) :- true |
+    valid_rule(R, Mode, Valid), rules_next(Valid, R, Rs, Mode, Status).
+otherwise.
+valid_rules(Tail, _, Status) :- true | Status = error(invalid_rule(Tail)).
+
+rules_next(true, _, Rs, Mode, Status) :- true | valid_rules(Rs, Mode, Status).
+rules_next(false, R, _, _, Status) :- true | Status = error(invalid_rule(R)).
+
+valid_rule(rule(H,Pos,Neg,Tests,NV), Mode, Valid) :- integer(NV), NV >= 0 |
+    valid_body(Pos, NV, [], Bound, BodyOK),
+    valid_head(BodyOK, H, NV, Bound, HeadOK),
+    validate_conditions(HeadOK, Mode, Neg, Tests, NV, Bound, Valid).
+otherwise.
+valid_rule(_, _, Valid) :- true | Valid = false.
+
+validate_conditions(true, positive, [], [], _, _, Valid) :- true | Valid = true.
+validate_conditions(true, stratified, Neg, Tests, NV, Bound, Valid) :- true |
+    valid_body(Neg, NV, Bound, AfterNeg, NegOK),
+    valid_tests(Tests, NV, AfterNeg, AfterTests, TestsOK),
+    same(Bound, AfterTests, Safe), head_ok(NegOK, TestsOK, ConditionsOK),
+    head_ok(ConditionsOK, Safe, Valid).
+otherwise.
+validate_conditions(_, _, _, _, _, _, Valid) :- true | Valid = false.
+
+valid_tests([], _, Bound, Out, Valid) :- true | Out = Bound, Valid = true.
+valid_tests([t(Op,X,Y)|Ts], NV, Bound, Out, Valid) :- true |
+    comparison_operator(Op, Supported),
+    comparison_kind(Op, X, Y, Kind),
+    valid_test_args(Kind, X, Y, NV, Bound, Next, ArgsOK),
+    head_ok(Supported, ArgsOK, TestOK),
+    tests_valid_next(TestOK, Ts, NV, Next, Out, Valid).
+otherwise.
+valid_tests(_, _, Bound, Out, Valid) :- true | Out = Bound, Valid = false.
+
+tests_valid_next(true, Ts, NV, Bound, Out, Valid) :- true |
+    valid_tests(Ts, NV, Bound, Out, Valid).
+tests_valid_next(false, _, _, Bound, Out, Valid) :- true | Out = Bound, Valid = false.
+
+valid_test_args(ordinary, X, Y, NV, Bound, Next, OK) :- true |
+    valid_args([X,Y], NV, Bound, Next, OK).
+valid_test_args(arithmetic, X, Y, NV, Bound, Next, OK) :- true |
+    valid_integer_expr(X, NV, Bound, Mid, LeftOK),
+    valid_integer_expr(Y, NV, Mid, Next, RightOK),
+    head_ok(LeftOK, RightOK, OK).
+
+valid_integer_expr(i(N), _, Bound, Out, OK) :- integer(N) |
+    Out = Bound, OK = true.
+valid_integer_expr(v(ID), NV, Bound, Out, OK) :- true |
+    valid_args([v(ID)], NV, Bound, Out, OK).
+valid_integer_expr(s(Op,[X,Y]), NV, Bound, Out, OK) :- true |
+    arithmetic_operator(Op, OpOK),
+    valid_integer_expr(X, NV, Bound, Mid, LeftOK),
+    valid_integer_expr(Y, NV, Mid, Out, RightOK),
+    head_ok(LeftOK, RightOK, ArgsOK), head_ok(OpOK, ArgsOK, OK).
+otherwise.
+valid_integer_expr(_, _, Bound, Out, OK) :- true | Out = Bound, OK = false.
+
+comparison_operator('=:=', Valid) :- true | Valid = true.
+comparison_operator('=\\=', Valid) :- true | Valid = true.
+comparison_operator('\\=', Valid) :- true | Valid = true.
+comparison_operator('<', Valid) :- true | Valid = true.
+comparison_operator('>', Valid) :- true | Valid = true.
+comparison_operator('=<', Valid) :- true | Valid = true.
+comparison_operator('>=', Valid) :- true | Valid = true.
+otherwise.
+comparison_operator(_, Valid) :- true | Valid = false.
+
+valid_body([], _, Bound, Out, Valid) :- true | Out = Bound, Valid = true.
+valid_body([L|Ls], NV, Bound, Out, Valid) :- true |
+    valid_literal(L, NV, Bound, Next, LiteralOK),
+    body_next(LiteralOK, Ls, NV, Next, Out, Valid).
+otherwise.
+valid_body(_, _, Bound, Out, Valid) :- true | Out = Bound, Valid = false.
+
+body_next(true, Ls, NV, Bound, Out, Valid) :- true |
+    valid_body(Ls, NV, Bound, Out, Valid).
+body_next(false, _, _, Bound, Out, Valid) :- true | Out = Bound, Valid = false.
+
+valid_head(false, _, _, _, Valid) :- true | Valid = false.
+valid_head(true, H, NV, Bound, Valid) :- true |
+    valid_literal(H, NV, Bound, Next, HeadOK),
+    same(Bound, Next, Safe), head_ok(HeadOK, Safe, Valid).
+
+head_ok(true, true, Valid) :- true | Valid = true.
+otherwise.
+head_ok(_, _, Valid) :- true | Valid = false.
+
+valid_literal(a(P), _, Bound, Out, Valid) :- atom(P) |
+    Out = Bound, Valid = true.
+valid_literal(s(P,Args), NV, Bound, Out, Valid) :- atom(P) |
+    valid_args(Args, NV, Bound, Out, Valid).
+otherwise.
+valid_literal(_, _, Bound, Out, Valid) :- true | Out = Bound, Valid = false.
+
+valid_args([], _, Bound, Out, Valid) :- true | Out = Bound, Valid = true.
+valid_args([a(A)|Args], NV, Bound, Out, Valid) :- atom(A) |
+    valid_args(Args, NV, Bound, Out, Valid).
+valid_args([i(I)|Args], NV, Bound, Out, Valid) :- integer(I) |
+    valid_args(Args, NV, Bound, Out, Valid).
+valid_args([v(K)|Args], NV, Bound, Out, Valid) :- integer(K), K >= 0, K < NV |
+    subst:bind(K, true, Bound, Next), valid_args(Args, NV, Next, Out, Valid).
+otherwise.
+valid_args(_, _, Bound, Out, Valid) :- true | Out = Bound, Valid = false.
+
+%% ------------------------------------------------------------ positive provenance
+% Trace contains one topologically ordered step per derived fact.
+% Seed facts are the trusted inputs. Rule IDs are zero-based source positions.
+trace_positive(Facts, Rules, Result) :- true |
+    validate_program(positive, Facts, Rules, Status),
+    trace_valid(Status, Facts, Rules, Result).
+
+trace_valid(error(E), _, _, Result) :- true | Result = error(E).
+trace_valid(ok, Facts, Rules, Result) :- true |
+    add_facts(Facts, [], Initial, _), to_delta(Initial, Delta),
+    number_rules(Rules, 0, Numbered),
+    trace_fix(Numbered, Delta, Initial, Trace, Done),
+    complete_trace(Done, Trace, Result).
+
+complete_trace(done, Trace, Result) :- true | Result = ok(Trace).
+
+number_rules([], _, Out) :- true | Out = [].
+number_rules([rule(H,Pos,[],[],_)|Rules], ID, Out) :- true |
+    Out = [proof_rule(ID,H,Pos)|Tail], Next := ID + 1,
+    number_rules(Rules, Next, Tail).
+
+trace_fix(Rules, Delta, Full, Out, Done) :- true |
+    derive(Rules, Delta, Full, Candidates, []),
+    add_steps(Candidates, Full, Next, New, Out, Rest),
+    group(New, Delta1), trace_next(Delta1, Rules, Next, Rest, Done).
+
+trace_next([], _, _, Out, Done) :- true | Out = [], Done = done.
+trace_next([D|Ds], Rules, Full, Out, Done) :- true |
+    trace_fix(Rules, [D|Ds], Full, Out, Done).
+
+add_steps([], Full, Next, New, Out, Rest) :- true |
+    Next = Full, New = [], Out = Rest.
+add_steps([step(ID,f(P,T),Premises)|Steps], Full, Next, New, Out, Rest) :- true |
+    add_fact(Full, P, T, Full1, IsNew),
+    added(IsNew, P, T, New, New1),
+    add_step(IsNew, step(ID,f(P,T),Premises), Out, Out1),
+    add_steps(Steps, Full1, Next, New1, Out1, Rest).
+
+add_step(true, Step, Out, Rest) :- true | Out = [Step|Rest].
+add_step(false, _, Out, Rest) :- true | Out = Rest.
+
+% Match an already validated positive conjunction against a completed model.
+% Use a dummy head only as a witness. It is never inserted into the model.
+conjunction(Model, Body, Found) :- true |
+    eval(Body, Model, [], rule(a(witness),[],[],[],0), Hits, []),
+    any_hit(Hits, Found).
+
+any_hit([], Found) :- true | Found = false.
+any_hit([_|_], Found) :- true | Found = true.
+
+%% ------------------------------------------------------------ stratified aggregates
+% aggregate(Op, Output, Groups, Rows, KeyArity) defines Output/(KeyArity+1).
+% Groups/KeyArity declares the keys. Rows/(KeyArity+1) supplies values
+% after the key prefix. Both inputs must be in strictly lower strata.
+% Each distinct input row contributes once.
+evaluate_aggregated(Facts, Rules, Specs, Result) :- true |
+    validate_program(stratified, Facts, Rules, Valid),
+    valid_aggregates(Specs, SpecsOK),
+    aggregate_program(Valid, SpecsOK, Facts, Rules, Specs, Result).
+
+valid_aggregates([], Status) :- true | Status = ok.
+valid_aggregates([A|As], Status) :- true |
+    valid_aggregate(A, Valid), valid_aggregate_next(Valid, A, As, Status).
+otherwise.
+valid_aggregates(Tail, Status) :- true | Status = error(invalid_aggregate(Tail)).
+
+valid_aggregate(aggregate(Op,P,G,R,K), Valid) :-
+    atom(P), atom(G), atom(R), integer(K), K >= 0, K < 268435455 |
+    aggregate_operator(Op, Valid).
+otherwise.
+valid_aggregate(_, Valid) :- true | Valid = false.
+
+aggregate_operator(count, Valid) :- true | Valid = true.
+aggregate_operator(sum, Valid) :- true | Valid = true.
+aggregate_operator(min, Valid) :- true | Valid = true.
+aggregate_operator(max, Valid) :- true | Valid = true.
+otherwise.
+aggregate_operator(_, Valid) :- true | Valid = false.
+
+valid_aggregate_next(true, _, As, Status) :- true | valid_aggregates(As, Status).
+valid_aggregate_next(false, A, _, Status) :- true | Status = error(invalid_aggregate(A)).
+
+aggregate_program(error(E), _, _, _, _, Result) :- true | Result = error(E).
+aggregate_program(ok, error(E), _, _, _, Result) :- true | Result = error(E).
+aggregate_program(ok, ok, Facts, Rules, Specs, Result) :- true |
+    add_specs(Specs, Rules, Definitions),
+    strata(Definitions, Plan), evaluate_aggregate_plan(Plan, Facts, Result).
+
+add_specs([], Rules, Out) :- true | Out = Rules.
+add_specs([A|As], Rules, Out) :- true | Out = [A|Rest], add_specs(As, Rules, Rest).
+
+evaluate_aggregate_plan(error(E), _, Result) :- true | Result = error(E).
+evaluate_aggregate_plan(ok(Levels), Facts, Result) :- true |
+    add_facts(Facts, [], Seed, _), aggregate_strata(Levels, Seed, Result).
+
+aggregate_strata([], Model, Result) :- true | complete_model(Model, Result).
+aggregate_strata([Level|Rest], Lower, Result) :- true |
+    prepare_level(Level, Lower, Rules, Additions, Status),
+    finish_level(Status, Rules, Additions, Lower, Rest, Result).
+
+prepare_level([], _, Rules, Additions, Status) :- true |
+    Rules = [], Additions = [], Status = ok.
+prepare_level([rule(H,P,N,T,NV)|Rest], Lower, Rules, Additions, Status) :- true |
+    Rules = [rule(H,P,N,T,NV)|More],
+    prepare_level(Rest, Lower, More, Additions, Status).
+prepare_level([aggregate(Op,P,G,R,K)|Rest], Lower, Rules, Additions, Status) :- true |
+    relation(Lower, G, Groups), relation(Lower, R, Rows),
+    summarize_groups(Groups, Rows, K, Op, P, Additions, More, AggregateStatus),
+    prepare_after_aggregate(AggregateStatus, Rest, Lower, Rules, More, Status).
+
+prepare_after_aggregate(error(E), _, _, Rules, More, Status) :- true |
+    Rules = [], More = [], Status = error(E).
+prepare_after_aggregate(ok, Rest, Lower, Rules, More, Status) :- true |
+    prepare_level(Rest, Lower, Rules, More, Status).
+
+finish_level(error(E), _, _, _, _, Result) :- true | Result = error(E).
+finish_level(ok, Rules, Additions, Lower, Rest, Result) :- true |
+    add_facts(Additions, Lower, Seed, _),
+    to_delta(Seed, Delta), fix(Rules, Delta, Seed, Next),
+    aggregate_strata(Rest, Next, Result).
+
+summarize_groups([], _, _, _, _, Out, Tail, Status) :- true |
+    Out = Tail, Status = ok.
+summarize_groups([f(_,Key)|Gs], Rows, K, Op, P, Out, Tail, Status) :- true |
+    count(Key, 0, Arity),
+    summarize_key(Arity, K, Key, Rows, Op, Value),
+    emit_aggregate(Value, Gs, Key, Rows, K, Op, P, Out, Tail, Status).
+
+summarize_key(Arity, K, _, _, _, Value) :- Arity =\= K | Value = none.
+summarize_key(K, K, Key, Rows, Op, Value) :- true |
+    aggregate_inputs(Rows, Key, Inputs), aggregate_init(Op, Initial),
+    fold_aggregate(Inputs, Op, Initial, Value).
+
+aggregate_inputs([], _, Inputs) :- true | Inputs = [].
+aggregate_inputs([f(_,Tuple)|Rows], Key, Inputs) :- true |
+    grouped_value(Key, Tuple, Value), aggregate_inputs(Rows, Key, Rest),
+    collect_value(Value, Rest, Inputs).
+
+grouped_value([], [Value], Out) :- true | Out = some(Value).
+grouped_value([K|Ks], [K|Ts], Out) :- true | grouped_value(Ks, Ts, Out).
+otherwise.
+grouped_value(_, _, Out) :- true | Out = none.
+
+collect_value(none, Rest, Out) :- true | Out = Rest.
+collect_value(some(Value), Rest, Out) :- true | Out = [Value|Rest].
+
+aggregate_init(count, Value) :- true | Value = some(i(0)).
+aggregate_init(sum, Value) :- true | Value = some(i(0)).
+aggregate_init(min, Value) :- true | Value = none.
+aggregate_init(max, Value) :- true | Value = none.
+
+fold_aggregate([], _, Acc, Value) :- true | Value = Acc.
+fold_aggregate([X|Xs], Op, Acc, Value) :- true |
+    aggregate_step(Op, Acc, X, Next), fold_aggregate(Xs, Op, Next, Value).
+
+aggregate_step(_, error(E), _, Out) :- true | Out = error(E).
+aggregate_step(count, some(i(N)), _, Out) :- true |
+    Next := N + 1, checked_integer(Next, Checked), aggregate_integer(Checked, Out).
+aggregate_step(sum, some(i(N)), X, Out) :- true |
+    integer_binding(X, Bound), aggregate_add(Bound, N, Out).
+aggregate_step(min, none, X, Out) :- true | Out = some(X).
+aggregate_step(max, none, X, Out) :- true | Out = some(X).
+aggregate_step(min, some(Acc), X, Out) :- true |
+    tcmp(X, Acc, C), extremum_min(C, X, Acc, Out).
+aggregate_step(max, some(Acc), X, Out) :- true |
+    tcmp(X, Acc, C), extremum_max(C, X, Acc, Out).
+
+aggregate_add(ok(X), N, Out) :- true |
+    Next := N + X, checked_integer(Next, Checked), aggregate_integer(Checked, Out).
+aggregate_add(undefined, _, Out) :- true | Out = error(invalid_value).
+
+aggregate_integer(ok(N), Out) :- true | Out = some(i(N)).
+aggregate_integer(undefined, Out) :- true | Out = error(overflow).
+
+extremum_min(C, X, _, Out) :- C < 0 | Out = some(X).
+extremum_min(C, _, Acc, Out) :- C >= 0 | Out = some(Acc).
+extremum_max(C, X, _, Out) :- C > 0 | Out = some(X).
+extremum_max(C, _, Acc, Out) :- C =< 0 | Out = some(Acc).
+
+emit_aggregate(none, Gs, _, Rows, K, Op, P, Out, Tail, Status) :- true |
+    summarize_groups(Gs, Rows, K, Op, P, Out, Tail, Status).
+emit_aggregate(some(Value), Gs, Key, Rows, K, Op, P, Out, Tail, Status) :- true |
+    append_value(Key, Value, Tuple), Out = [f(P,Tuple)|Rest],
+    summarize_groups(Gs, Rows, K, Op, P, Rest, Tail, Status).
+emit_aggregate(error(E), _, Key, _, _, Op, P, Out, Tail, Status) :- true |
+    Out = Tail, Status = error(aggregate_error(Op,P,Key,E)).
+
+append_value([], Value, Tuple) :- true | Tuple = [Value].
+append_value([K|Ks], Value, Tuple) :- true |
+    Tuple = [K|Rest], append_value(Ks, Value, Rest).

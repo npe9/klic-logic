@@ -1,0 +1,28 @@
+:- module main.
+
+main :- true |
+    Head = head(path,[in(node),in(dest)]),
+    Modes = [body(edge,[in(node),out(dest)]), body(source,[out(node)]),
+             body(source,[out(node)]), body(wrong,[in(other),out(dest)])],
+    ilp_bias:clauses(bias(nonrecursive,bounds(1,2,2),Head,Modes,[]), Typed),
+    ilp_bias:clauses(bias(nonrecursive,bounds(1,2,1),Head,Modes,[]), VariableLimit),
+    ilp_bias:clauses(bias(nonrecursive,bounds(1,1,2),Head,Modes,[]), BodyLimit),
+    Self = [body(path,[out(node),out(dest)])],
+    ilp_bias:clauses(bias(nonrecursive,bounds(1,1,2),Head,Self,[]), NoSelf),
+    ilp_bias:clauses(bias(recursive,bounds(1,1,2),Head,Self,[]), WithSelf),
+    ilp_bias:clauses(bias(recursive,bounds(1,0,0),head(seed,[const(node)]),[],
+                         [constant(node,a(z)),constant(other,i(7)),
+                          constant(node,a(a)),constant(node,a(z))]), Constants),
+    ilp_bias:clauses(bias(wrong,bounds(1,0,0),Head,[],[]), Invalid),
+    check(Typed, VariableLimit, BodyLimit, NoSelf, WithSelf, Constants, Invalid).
+
+check(ok([rule(s(path,[v(0),v(1)]),[s(source,[v(0)]),s(edge,[v(0),v(1)])],[],[],2)]),
+      ok([]), ok([]), ok([]),
+      ok([rule(s(path,[v(0),v(1)]),[s(path,[v(0),v(1)])],[],[],2)]),
+      ok([rule(s(seed,[a(a)]),[],[],[],0),rule(s(seed,[a(z)]),[],[],[],0)]),
+      error(invalid_bias)) :- true | report("ok   ilp-bias").
+otherwise.
+check(_, _, _, _, _, _, _) :- true | report("FAIL ilp-bias").
+
+report(Text) :- true |
+    klicio:klicio([stdout(normal(Out))]), term:text(Text, Out, [nl,fflush(_)]).

@@ -1,0 +1,36 @@
+% Independent coverage report using naive fixed-point evaluation.
+% coverage(Facts, Background, Hypothesis, Positive, Negative, Report).
+% Report = ok(coverage(CoveredPositive,MissingPositive,
+%                      CoveredNegative,ExcludedNegative)) | error(Reason).
+% Lists retain input order. Nonempty CoveredNegative indicates false positives.
+:- module ilp_verify.
+
+coverage(Facts, Background, Hypothesis, Pos, Neg, Report) :- true |
+    datalog:validate_program(positive, Facts, Background, BackgroundOK),
+    datalog:valid_rules(Hypothesis, positive, HypothesisOK),
+    program_status(BackgroundOK, HypothesisOK, Valid),
+    datalog:valid_facts(Pos, PosOK), datalog:valid_facts(Neg, NegOK),
+    coverage_checked(Valid, PosOK, NegOK, Facts, Background, Hypothesis, Pos, Neg, Report).
+
+program_status(ok, Status, Out) :- true | Out = Status.
+program_status(error(E), _, Out) :- true | Out = error(E).
+
+coverage_checked(error(E), _, _, _, _, _, _, _, Report) :- true | Report = error(E).
+coverage_checked(ok, error(E), _, _, _, _, _, _, Report) :- true | Report = error(E).
+coverage_checked(ok, ok, error(E), _, _, _, _, _, Report) :- true | Report = error(E).
+coverage_checked(ok, ok, ok, Facts, Background, Hypothesis, Pos, Neg, Report) :- true |
+    ilp:append_rules(Hypothesis, Background, Program),
+    datalog_naive:closure(Facts, Program, Full),
+    partition(Pos, Full, Hit, Miss),
+    partition(Neg, Full, FalsePos, Excluded),
+    Report = ok(coverage(Hit,Miss,FalsePos,Excluded)).
+
+partition([], _, Hits, Misses) :- true | Hits = [], Misses = [].
+partition([F|Fs], Full, Hits, Misses) :- true |
+    datalog_naive:contains(Full, F, Found),
+    partition_next(Found, F, Fs, Full, Hits, Misses).
+
+partition_next(true, F, Fs, Full, Hits, Misses) :- true |
+    Hits = [F|Tail], partition(Fs, Full, Tail, Misses).
+partition_next(false, F, Fs, Full, Hits, Misses) :- true |
+    Misses = [F|Tail], partition(Fs, Full, Hits, Tail).

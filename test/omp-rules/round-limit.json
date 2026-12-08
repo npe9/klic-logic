@@ -1,0 +1,6 @@
+{
+  "facts": [{"predicate":"p","args":["x"]}],
+  "rules": [{"id":"copy","head":{"predicate":"q","args":["$X"]},
+             "body":[{"predicate":"p","args":["$X"]}]}],
+  "max_rounds": 1
+}

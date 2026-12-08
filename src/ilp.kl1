@@ -1,0 +1,192 @@
+% Bounded learning of single-target positive Datalog programs.
+% learn(Facts, Background, Positive, Negative, Bias, Limit, Result).
+% Limit counts hypothesis coverage checks, including the empty hypothesis.
+% Result is complete(best(Rules)), complete(no_solution), incomplete, or
+% error(Reason). Search visits hypotheses in rank order, so the first
+% passing hypothesis is optimal within the supplied bias.
+:- module ilp.
+
+learn(Facts, Background, Positive, Negative, Bias, Limit, Result) :-
+    integer(Limit), Limit >= 0 |
+    datalog:validate_program(positive, Facts, Background, ProgramOK),
+    datalog:valid_facts(Positive, PosOK),
+    datalog:valid_facts(Negative, NegOK),
+    ilp_bias:validate(Bias, BiasOK),
+    inputs(ProgramOK, PosOK, NegOK, BiasOK, Facts, Background,
+           Positive, Negative, Bias, Limit, Result).
+otherwise.
+learn(_, _, _, _, _, _, Result) :- true | Result = error(invalid_budget).
+
+inputs(error(E), _, _, _, _, _, _, _, _, _, Out) :- true | Out = error(E).
+inputs(ok, error(E), _, _, _, _, _, _, _, _, Out) :- true | Out = error(E).
+inputs(ok, ok, error(E), _, _, _, _, _, _, _, Out) :- true | Out = error(E).
+inputs(ok, ok, ok, false, _, _, _, _, _, _, Out) :- true | Out = error(invalid_bias).
+inputs(ok, ok, ok, true, Facts, Background, Positive, Negative, Bias, Limit, Out) :- true |
+    Bias = bias(_,Bounds,head(P,Specs),_,_),
+    datalog:count(Specs, 0, Arity),
+    target_examples(Positive, P, Arity, PosTarget),
+    target_examples(Negative, P, Arity, NegTarget),
+    overlap(Positive, Negative, Conflict),
+    begin(PosTarget, NegTarget, Conflict, Bias, Bounds,
+          problem(Facts,Background,Positive,Negative), Limit, Out).
+
+target_examples([], _, _, OK) :- true | OK = true.
+target_examples([f(P,Args)|Rest], P, Arity, OK) :- true |
+    datalog:count(Args, 0, Size), example_arity(Size, Arity, Rest, P, OK).
+otherwise.
+target_examples(_, _, _, OK) :- true | OK = false.
+
+example_arity(A, A, Rest, P, OK) :- true | target_examples(Rest, P, A, OK).
+otherwise.
+example_arity(_, _, _, _, OK) :- true | OK = false.
+
+overlap([], _, Found) :- true | Found = false.
+overlap([F|Rest], Others, Found) :- true |
+    datalog:memb(Others, F, Has), overlap_next(Has, Rest, Others, Found).
+
+overlap_next(true, _, _, Found) :- true | Found = true.
+overlap_next(false, Rest, Others, Found) :- true | overlap(Rest, Others, Found).
+
+begin(false, _, _, _, _, _, _, Out) :- true | Out = error(invalid_target_examples).
+begin(true, false, _, _, _, _, _, Out) :- true | Out = error(invalid_target_examples).
+begin(true, true, true, _, _, _, _, Out) :- true | Out = error(inconsistent_labels).
+begin(true, true, false, Bias, bounds(MaxClauses,MaxBody,_), Problem, Limit, Out) :- true |
+    Problem = problem(_,Background,_,_),
+    search_bias(Bias, Background, EffectiveBias),
+    ilp_bias:clauses(EffectiveBias, Generated),
+    start(Generated, MaxClauses, MaxBody, Problem, Limit, Out).
+
+% In nonrecursive mode, a hypothesis body cannot call a predicate that
+% reaches the target through background rules. Compute that predecessor set
+% before generation. Existing recursion in the background is still allowed.
+search_bias(bias(recursive,B,H,M,C), _, Out) :- true |
+    Out = bias(recursive,B,H,M,C).
+search_bias(bias(nonrecursive,B,head(P,Specs),Modes,Cs), Background, Out) :- true |
+    datalog:count(Specs, 0, Arity),
+    dependency_closure(Background, [sig(P,Arity)], Forbidden),
+    independent_modes(Modes, Forbidden, Allowed),
+    Out = bias(nonrecursive,B,head(P,Specs),Allowed,Cs).
+
+dependency_closure(Rules, Seen, Out) :- true |
+    dependency_pass(Rules, Seen, Next),
+    compare_dependencies(Seen, Next, Rules, Out).
+
+compare_dependencies(Seen, Next, _, Out) :- compare(Seen,Next,C), C =:= 0 |
+    Out = Next.
+otherwise.
+compare_dependencies(_, Next, Rules, Out) :- true | dependency_closure(Rules, Next, Out).
+
+dependency_pass([], Seen, Out) :- true | Out = Seen.
+dependency_pass([rule(H,Body,[],[],_)|Rules], Seen, Out) :- true |
+    datalog:signature(H, Sig),
+    calls_any(Body, Seen, Calls),
+    add_dependency(Calls, Sig, Seen, Next),
+    dependency_pass(Rules, Next, Out).
+
+calls_any([], _, Found) :- true | Found = false.
+calls_any([L|Ls], Seen, Found) :- true |
+    datalog:signature(L, Sig), datalog:memb(Seen, Sig, Member),
+    calls_next(Member, Ls, Seen, Found).
+
+calls_next(true, _, _, Found) :- true | Found = true.
+calls_next(false, Ls, Seen, Found) :- true | calls_any(Ls, Seen, Found).
+
+add_dependency(false, _, Seen, Out) :- true | Out = Seen.
+add_dependency(true, Sig, Seen, Out) :- true |
+    datalog:memb(Seen, Sig, Present), add_unseen(Present, Sig, Seen, Out).
+
+add_unseen(true, _, Seen, Out) :- true | Out = Seen.
+add_unseen(false, Sig, Seen, Out) :- true | Out = [Sig|Seen].
+
+independent_modes([], _, Out) :- true | Out = [].
+independent_modes([body(P,Specs)|Modes], Forbidden, Out) :- true |
+    datalog:count(Specs, 0, Arity),
+    datalog:memb(Forbidden, sig(P,Arity), Member),
+    keep_mode(Member, body(P,Specs), Out, Tail),
+    independent_modes(Modes, Forbidden, Tail).
+
+keep_mode(true, _, Out, Tail) :- true | Out = Tail.
+keep_mode(false, M, Out, Tail) :- true | Out = [M|Tail].
+
+start(ok(Clauses), MaxClauses, MaxBody, Problem, Limit, Out) :- true |
+    weigh(Clauses, 0, Weighted, Available),
+    effective_limit(MaxClauses, Available, Max),
+    by_count(0, Max, MaxBody, Weighted, Available, Problem, Limit, Out).
+
+effective_limit(A, B, Max) :- A < B | Max = A.
+effective_limit(A, B, Max) :- A >= B | Max = B.
+
+weigh([], Count, Out, Available) :- true | Out = [], Available = Count.
+weigh([R|Rs], Count, Out, Available) :- true |
+    R = rule(_,Body,[],[],_), datalog:count(Body, 0, Size),
+    Out = [weighted(Size,R)|Tail], Next := Count + 1,
+    weigh(Rs, Next, Tail, Available).
+
+by_count(N, Max, _, _, _, _, _, Out) :- N > Max | Out = complete(no_solution).
+by_count(N, Max, MaxBody, Choices, Available, Problem, Limit, Out) :- N =< Max |
+    MaxTotal := N * MaxBody,
+    by_weight(0, MaxTotal, N, Choices, Available, Problem, Limit, State),
+    next_count(State, N, Max, MaxBody, Choices, Available, Problem, Out).
+
+next_count(more(Limit), N, Max, MaxBody, Choices, Available, Problem, Out) :- true |
+    Next := N + 1, by_count(Next, Max, MaxBody, Choices, Available, Problem, Limit, Out).
+otherwise.
+next_count(Outcome, _, _, _, _, _, _, Out) :- true | Out = Outcome.
+
+by_weight(W, Max, _, _, _, _, Limit, State) :- W > Max | State = more(Limit).
+by_weight(W, Max, N, Choices, Available, Problem, Limit, State) :- W =< Max |
+    subsets(N, W, Choices, Available, [], Problem, more(Limit), Next),
+    next_weight(Next, W, Max, N, Choices, Available, Problem, State).
+
+next_weight(more(Limit), W, Max, N, Choices, Available, Problem, State) :- true |
+    Next := W + 1, by_weight(Next, Max, N, Choices, Available, Problem, Limit, State).
+otherwise.
+next_weight(Outcome, _, _, _, _, _, _, State) :- true | State = Outcome.
+
+% Include-first traversal of the canonical clause list visits equal-rank
+% hypotheses in lexicographic order, with each clause used at most once.
+subsets(_, _, _, _, _, _, complete(Best), Out) :- true | Out = complete(Best).
+subsets(_, _, _, _, _, _, incomplete, Out) :- true | Out = incomplete.
+subsets(N, _, _, Available, _, _, more(Left), Out) :- N > Available | Out = more(Left).
+subsets(N, W, _, Available, _, _, more(Left), Out) :- N =< Available, W < 0 |
+    Out = more(Left).
+subsets(0, 0, _, _, Rev, Problem, more(Left), Out) :- true |
+    ilp_bias:reverse_literals(Rev, [], Hypothesis), try_hypothesis(Left, Hypothesis, Problem, Out).
+subsets(0, W, _, _, _, _, more(Left), Out) :- W > 0 | Out = more(Left).
+subsets(N, W, [weighted(Size,R)|Rs], Available, Rev, Problem, more(Left), Out) :-
+    N > 0, N =< Available, W >= 0 |
+    Remaining := Available - 1, Needed := N - 1, Weight := W - Size,
+    subsets(Needed, Weight, Rs, Remaining, [R|Rev], Problem, more(Left), Next),
+    subsets(N, W, Rs, Remaining, Rev, Problem, Next, Out).
+
+try_hypothesis(0, _, _, Out) :- true | Out = incomplete.
+try_hypothesis(Left, Hypothesis, problem(Facts,Background,Pos,Neg), Out) :- Left > 0 |
+    append_rules(Hypothesis, Background, Program),
+    datalog:evaluate_positive(Facts, Program, Evaluation),
+    classify(Evaluation, Pos, Neg, Pass), Remaining := Left - 1,
+    decide(Pass, Hypothesis, Remaining, Out).
+
+classify(ok(Model), Pos, Neg, Pass) :- true |
+    covered(Pos, Model, true, PosOK), covered(Neg, Model, false, NegOK),
+    both(PosOK, NegOK, Pass).
+
+covered([], _, _, OK) :- true | OK = true.
+covered([f(P,T)|Xs], Model, Expected, OK) :- true |
+    datalog:has_fact(Model, P, T, Found),
+    covered_next(Expected, Found, Xs, Model, OK).
+
+covered_next(Expected, Expected, Xs, Model, OK) :- true |
+    covered(Xs, Model, Expected, OK).
+otherwise.
+covered_next(_, _, _, _, OK) :- true | OK = false.
+
+both(true,true,Pass) :- true | Pass = true.
+otherwise.
+both(_,_,Pass) :- true | Pass = false.
+
+decide(true, Hypothesis, _, Out) :- true | Out = complete(best(Hypothesis)).
+decide(false, _, Remaining, Out) :- true | Out = more(Remaining).
+
+append_rules([], Tail, Out) :- true | Out = Tail.
+append_rules([R|Rs], Tail, Out) :- true |
+    Out = [R|Rest], append_rules(Rs, Tail, Rest).

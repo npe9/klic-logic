@@ -1,0 +1,182 @@
+% Finite typed, moded clause language for the bounded ILP learner.
+% bias(Recursion, bounds(MaxClauses,MaxBody,MaxVars),
+%      head(Predicate,Specs), [body(Predicate,Specs)...], Constants).
+% Recursion is recursive or nonrecursive. Specs are in(Type), out(Type),
+% or const(Type). A head permits in/const. A body input must already exist
+% before that literal, and an output can reuse a variable or introduce one.
+% Constants are constant(Type, a(Atom) | i(Integer)).
+% Variable IDs are allocated by first occurrence, in body order.
+:- module ilp_bias.
+
+clauses(Bias, Result) :- true |
+    validate(Bias, Valid), generate(Valid, Bias, Result).
+
+validate(bias(Rec,bounds(C,B,V),head(P,Specs),Modes,Constants), Valid) :-
+    integer(C), C >= 0, integer(B), B >= 0, integer(V), V >= 0, atom(P) |
+    recursion(Rec, RecOK),
+    specs(Specs, head, HeadOK), modes(Modes, BodyOK), constants(Constants, ConstOK),
+    all_valid(RecOK, HeadOK, BodyOK, ConstOK, Valid).
+otherwise.
+validate(_, Valid) :- true | Valid = false.
+
+recursion(recursive, Valid) :- true | Valid = true.
+recursion(nonrecursive, Valid) :- true | Valid = true.
+otherwise.
+recursion(_, Valid) :- true | Valid = false.
+
+all_valid(true,true,true,true,Valid) :- true | Valid = true.
+otherwise.
+all_valid(_,_,_,_,Valid) :- true | Valid = false.
+
+specs([], _, Valid) :- true | Valid = true.
+specs([in(T)|Rest], Context, Valid) :- atom(T) | specs(Rest, Context, Valid).
+specs([out(T)|Rest], body, Valid) :- atom(T) | specs(Rest, body, Valid).
+specs([const(T)|Rest], Context, Valid) :- atom(T) | specs(Rest, Context, Valid).
+otherwise.
+specs(_, _, Valid) :- true | Valid = false.
+
+modes([], Valid) :- true | Valid = true.
+modes([body(P,Specs)|Rest], Valid) :- atom(P) |
+    specs(Specs, body, OK), modes_rest(OK, Rest, Valid).
+otherwise.
+modes(_, Valid) :- true | Valid = false.
+
+modes_rest(true, Rest, Valid) :- true | modes(Rest, Valid).
+modes_rest(false, _, Valid) :- true | Valid = false.
+
+constants([], Valid) :- true | Valid = true.
+constants([constant(T,a(A))|Rest], Valid) :- atom(T), atom(A) | constants(Rest, Valid).
+constants([constant(T,i(I))|Rest], Valid) :- atom(T), integer(I) | constants(Rest, Valid).
+otherwise.
+constants(_, Valid) :- true | Valid = false.
+
+generate(false, _, Result) :- true | Result = error(invalid_bias).
+generate(true, bias(Rec,bounds(_,MaxBody,MaxVars),Head,Modes,Cs), Result) :- true |
+    eligible(Rec, Head, Modes, Allowed),
+    Context = context(Head,Allowed,Cs,MaxVars),
+    bodies(MaxBody, vars(0,[]), [], Context, Raw, []),
+    order(Raw, Ordered), Result = ok(Ordered).
+
+eligible(recursive, _, Modes, Out) :- true | Out = Modes.
+eligible(nonrecursive, head(P,Specs), Modes, Out) :- true |
+    arity(Specs, 0, A), without_target(Modes, P, A, Out).
+
+arity([], N, Out) :- true | Out = N.
+arity([_|Rest], N, Out) :- true | Next := N + 1, arity(Rest, Next, Out).
+
+without_target([], _, _, Out) :- true | Out = [].
+without_target([body(P,Specs)|Rest], P, TargetArity, Out) :- true |
+    arity(Specs, 0, A), same_arity(A, TargetArity, body(P,Specs), Out, Tail),
+    without_target(Rest, P, TargetArity, Tail).
+otherwise.
+without_target([M|Rest], P, A, Out) :- true |
+    Out = [M|Tail], without_target(Rest, P, A, Tail).
+
+same_arity(A, A, _, Out, Tail) :- true | Out = Tail.
+otherwise.
+same_arity(_, _, M, Out, Tail) :- true | Out = [M|Tail].
+
+bodies(Fuel, Vars, Rev, Ctx, Out, Tail) :- true |
+    Ctx = context(head(P,Specs),Modes,Cs,MaxVars),
+    Vars = vars(_,Bound),
+    arguments(Specs, Bound, Vars, Cs, MaxVars, Heads, []),
+    head_clauses(Heads, P, Rev, Out, More),
+    extend(Fuel, Modes, Vars, Rev, Ctx, More, Tail).
+
+head_clauses([], _, _, Out, Tail) :- true | Out = Tail.
+head_clauses([args(Args,vars(N,_))|Heads], P, Rev, Out, Tail) :- true |
+    reverse_literals(Rev, [], Body),
+    Out = [rule(s(P,Args),Body,[],[],N)|More],
+    head_clauses(Heads, P, Rev, More, Tail).
+
+reverse_literals([], Acc, Out) :- true | Out = Acc.
+reverse_literals([L|Ls], Acc, Out) :- true | reverse_literals(Ls, [L|Acc], Out).
+
+extend(0, _, _, _, _, Out, Tail) :- true | Out = Tail.
+extend(Fuel, Modes, Vars, Rev, Ctx, Out, Tail) :- Fuel > 0 |
+    Remaining := Fuel - 1, body_modes(Modes, Vars, Rev, Ctx, Remaining, Out, Tail).
+
+body_modes([], _, _, _, _, Out, Tail) :- true | Out = Tail.
+body_modes([body(P,Specs)|Modes], Vars, Rev, Ctx, Fuel, Out, Tail) :- true |
+    Ctx = context(_,_,Cs,MaxVars), Vars = vars(_,Bound),
+    arguments(Specs, Bound, Vars, Cs, MaxVars, Choices, []),
+    extend_choices(Choices, P, Rev, Ctx, Fuel, Out, More),
+    body_modes(Modes, Vars, Rev, Ctx, Fuel, More, Tail).
+
+extend_choices([], _, _, _, _, Out, Tail) :- true | Out = Tail.
+extend_choices([args(Args,Vars)|Rest], P, Rev, Ctx, Fuel, Out, Tail) :- true |
+    bodies(Fuel, Vars, [s(P,Args)|Rev], Ctx, Out, More),
+    extend_choices(Rest, P, Rev, Ctx, Fuel, More, Tail).
+
+arguments(Specs, Before, Vars, Cs, Max, Out, Tail) :- true |
+    args(Specs, Before, Vars, Cs, Max, [], Out, Tail).
+
+args([], _, Vars, _, _, Rev, Out, Tail) :- true |
+    reverse_literals(Rev, [], As), Out = [args(As,Vars)|Tail].
+args([Spec|Rest], Before, Vars, Cs, Max, Rev, Out, Tail) :- true |
+    options(Spec, Before, Vars, Cs, Max, Choices),
+    args_choice(Choices, Rest, Before, Cs, Max, Rev, Out, Tail).
+
+args_choice([], _, _, _, _, _, Out, Tail) :- true | Out = Tail.
+args_choice([choice(Arg,Vars)|More], Rest, Before, Cs, Max, Rev, Out, Tail) :- true |
+    args(Rest, Before, Vars, Cs, Max, [Arg|Rev], Out, Next),
+    args_choice(More, Rest, Before, Cs, Max, Rev, Next, Tail).
+
+options(in(T), Before, Vars, _, _, Choices) :- true |
+    by_type(Before, T, Vars, Choices, []).
+options(out(T), _, Vars, _, Max, Choices) :- true |
+    Vars = vars(N,Bound),
+    by_type(Bound, T, Vars, Choices, Tail), new_var(N, Max, T, Bound, Tail).
+options(const(T), _, Vars, Cs, _, Choices) :- true |
+    constant_options(Cs, T, Vars, Choices).
+
+by_type([], _, _, Out, Tail) :- true | Out = Tail.
+by_type([typed(T,ID)|Rest], T, Vars, Out, Tail) :- true |
+    Out = [choice(v(ID),Vars)|More], by_type(Rest, T, Vars, More, Tail).
+otherwise.
+by_type([_|Rest], T, Vars, Out, Tail) :- true | by_type(Rest, T, Vars, Out, Tail).
+
+new_var(N, Max, T, Bound, Tail) :- N < Max |
+    Next := N + 1, Tail = [choice(v(N),vars(Next,[typed(T,N)|Bound]))].
+new_var(N, Max, _, _, Tail) :- N >= Max | Tail = [].
+
+constant_options([], _, _, Out) :- true | Out = [].
+constant_options([constant(T,V)|Rest], T, Vars, Out) :- true |
+    Out = [choice(V,Vars)|More], constant_options(Rest, T, Vars, More).
+otherwise.
+constant_options([_|Rest], T, Vars, Out) :- true | constant_options(Rest, T, Vars, Out).
+
+% Merge sort and eliminate clauses repeated by overlapping mode declarations
+% or constant entries. Comparison is lexical on predicate/atom spelling.
+order([], Out) :- true | Out = [].
+order([R], Out) :- true | Out = [R].
+order([A,B|Rs], Out) :- true |
+    datalog:split([A,B|Rs], Left, Right),
+    order(Left, L), order(Right, R), merge(L, R, Out).
+
+merge([], R, Out) :- true | Out = R.
+merge([R|Rs], [], Out) :- true | Out = [R|Rs].
+merge([A|As], [B|Bs], Out) :- true |
+    compare_clause(A, B, C), ordered_clause(C, A, As, B, Bs, Out).
+
+ordered_clause(C, A, As, B, Bs, Out) :- C < 0 |
+    Out = [A|Rest], merge(As, [B|Bs], Rest).
+ordered_clause(0, A, As, _, Bs, Out) :- true |
+    Out = [A|Rest], merge(As, Bs, Rest).
+ordered_clause(C, A, As, B, Bs, Out) :- C > 0 |
+    Out = [B|Rest], merge([A|As], Bs, Rest).
+
+compare_clause(rule(H,A,[],[],_), rule(G,B,[],[],_), C) :- true |
+    clause_term(H, A, X), clause_term(G, B, Y), datalog:tcmp(X, Y, C).
+
+clause_term(H, Body, Term) :- true |
+    canonical_terms([H|Body], Ts), Term = s(clause,Ts).
+
+canonical_terms([], Out) :- true | Out = [].
+canonical_terms([s(P,Args)|Ls], Out) :- true |
+    canonical_args(Args, As), Out = [s(P,As)|Rest], canonical_terms(Ls, Rest).
+
+canonical_args([], Out) :- true | Out = [].
+canonical_args([v(N)|As], Out) :- true | Out = [s(variable,[i(N)])|Rest], canonical_args(As, Rest).
+otherwise.
+canonical_args([A|As], Out) :- true | Out = [A|Rest], canonical_args(As, Rest).

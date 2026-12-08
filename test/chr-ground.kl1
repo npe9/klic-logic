@@ -1,0 +1,25 @@
+:- module main.
+
+main :- true |
+    Rules = [rule([a,a],[],true,add([b])),
+             rule([a],[b],false,add([wrong])),
+             rule([a],[a,b],true,add([c])),
+             rule([],[c],true,add([d]))],
+    chr:run([a,a], Rules, 10, Complete, Trace),
+    chr:run([a,a], Rules, 1, Limited, LimitedTrace),
+    chr:run([a], [rule([],[a],true,fail)], 1, Failed, FailedTrace),
+    chr:run([a,a], [rule([a,a],[],true,add([]))], 2, Propagated, PropagationTrace),
+    check(Complete, Trace, Limited, LimitedTrace, Failed, FailedTrace,
+          Propagated, PropagationTrace).
+
+check(quiescent([item(0,a),item(3,b),item(5,d)]),
+      [fired(0,[0,1],[]),fired(0,[1,0],[]),fired(2,[0],[1,2]),fired(3,[],[4])],
+      limit([item(0,a),item(1,a),item(2,b)]), [fired(0,[0,1],[])],
+      contradiction([item(0,a)]), [fired(0,[],[0])],
+      quiescent([item(0,a),item(1,a)]), [fired(0,[0,1],[]),fired(0,[1,0],[])]) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("ok   chr-ground", Out, [nl,fflush(_)]).
+otherwise.
+check(_, _, _, _, _, _, _, _) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("FAIL chr-ground", Out, [nl,fflush(_)]).

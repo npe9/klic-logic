@@ -1,0 +1,9 @@
+L = [1,2,3]
+no more (1 solutions)
+X = [], Y = [a,b]
+X = [a], Y = [b]
+X = [a,b], Y = []
+no more (3 solutions)
+Z = p
+Z = r
+no more (2 solutions)

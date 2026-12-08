@@ -1,0 +1,91 @@
+% Immutable AVL tree keyed by KML byte strings. Updates rebuild only the
+% search path and rotations; untouched subtrees remain shared.
+:- module kml_table.
+
+operation(empty, [], Result) :- true | Result = ok(table(empty)).
+operation(get, [table(Tree),text(Key)], Result) :- true |
+    get(Tree, Key, Found), lookup_value(Found, Result).
+operation(put, [table(Tree),text(Key),Value], Result) :- true |
+    put(Tree, Key, Value, Updated), Result = ok(table(Updated)).
+operation(remove, [table(Tree),text(Key)], Result) :- true |
+    remove(Tree, Key, Updated), Result = ok(table(Updated)).
+otherwise.
+operation(_, _, Result) :- true | Result = error(invalid_table_operands).
+
+lookup_value(missing, Result) :- true | Result = ok(data(table_lookup(missing),[])).
+lookup_value(found(V), Result) :- true | Result = ok(data(table_lookup(found),[V])).
+
+get(empty, _, Found) :- true | Found = missing.
+get(node(K,V,_,L,R), Key, Found) :- true |
+    kml_string:order(Key, K, Order), get_at(Order, V, L, R, Key, Found).
+
+get_at(less, _, L, _, Key, Found) :- true | get(L, Key, Found).
+get_at(equal, V, _, _, _, Found) :- true | Found = found(V).
+get_at(greater, _, _, R, Key, Found) :- true | get(R, Key, Found).
+
+put(empty, K, V, Out) :- true | Out = node(K,V,1,empty,empty).
+put(node(K,V,H,L,R), Key, Value, Out) :- true |
+    kml_string:order(Key, K, Order), put_at(Order, Key, Value, K, V, H, L, R, Out).
+
+put_at(less, Key, Value, K, V, _, L, R, Out) :- true |
+    put(L, Key, Value, New), balance(K, V, New, R, Out).
+put_at(equal, _, Value, K, _, H, L, R, Out) :- true |
+    Out = node(K,Value,H,L,R).
+put_at(greater, Key, Value, K, V, _, L, R, Out) :- true |
+    put(R, Key, Value, New), balance(K, V, L, New, Out).
+
+remove(empty, _, Out) :- true | Out = empty.
+remove(node(K,V,_,L,R), Key, Out) :- true |
+    kml_string:order(Key, K, Order), remove_at(Order, Key, K, V, L, R, Out).
+
+remove_at(less, Key, K, V, L, R, Out) :- true |
+    remove(L, Key, New), balance(K, V, New, R, Out).
+remove_at(equal, _, _, _, L, R, Out) :- true | join(L, R, Out).
+remove_at(greater, Key, K, V, L, R, Out) :- true |
+    remove(R, Key, New), balance(K, V, L, New, Out).
+
+join(empty, R, Out) :- true | Out = R.
+otherwise.
+join(L, empty, Out) :- true | Out = L.
+otherwise.
+join(L, R, Out) :- true |
+    pop_min(R, K, V, Remaining), balance(K, V, L, Remaining, Out).
+
+pop_min(node(K,V,_,empty,R), Key, Value, Out) :- true |
+    Key = K, Value = V, Out = R.
+otherwise.
+pop_min(node(K,V,_,L,R), Key, Value, Out) :- true |
+    pop_min(L, Key, Value, New), balance(K, V, New, R, Out).
+
+height(empty, H) :- true | H = 0.
+height(node(_,_,H,_,_), Out) :- true | Out = H.
+
+make_node(K, V, L, R, Out) :- true |
+    height(L, A), height(R, B), taller(A, B, H),
+    New := H + 1, Out = node(K,V,New,L,R).
+
+taller(A, B, H) :- A >= B | H = A.
+taller(A, B, H) :- A < B | H = B.
+
+balance(K, V, L, R, Out) :- true |
+    height(L, A), height(R, B), Gap := A - B,
+    rebalance(Gap, K, V, L, R, Out).
+
+rebalance(Gap, K, V, node(P,W,_,A,B), R, Out) :- Gap > 1 |
+    height(A, X), height(B, Y), lean_left(X, Y, K, V, P, W, A, B, R, Out).
+rebalance(Gap, K, V, L, node(P,W,_,A,B), Out) :- Gap < -1 |
+    height(A, X), height(B, Y), lean_right(X, Y, K, V, P, W, L, A, B, Out).
+rebalance(Gap, K, V, L, R, Out) :- Gap >= -1, Gap =< 1 |
+    make_node(K, V, L, R, Out).
+
+lean_left(X, Y, K, V, P, W, A, B, R, Out) :- X >= Y |
+    make_node(K, V, B, R, Right), make_node(P, W, A, Right, Out).
+lean_left(X, Y, K, V, P, W, A, node(Q,Z,_,B,C), R, Out) :- X < Y |
+    make_node(P, W, A, B, Left), make_node(K, V, C, R, Right),
+    make_node(Q, Z, Left, Right, Out).
+
+lean_right(X, Y, K, V, P, W, L, A, B, Out) :- X =< Y |
+    make_node(K, V, L, A, Left), make_node(P, W, Left, B, Out).
+lean_right(X, Y, K, V, P, W, L, node(Q,Z,_,A,B), C, Out) :- X > Y |
+    make_node(K, V, L, A, Left), make_node(P, W, B, C, Right),
+    make_node(Q, Z, Left, Right, Out).

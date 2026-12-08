@@ -1,0 +1,12 @@
+% tests/web-demo/birewrite.egg at 363d42005136c20c9782e9b52664703c0c265d19.
+% The two let-bound seeds are expanded, so all assertions are ground.
+fixture(
+ [rewrite(s(add,[s(add,[v(0),v(1)]),v(2)]),s(add,[v(0),s(add,[v(1),v(2)])])),
+  rewrite(s(add,[v(0),s(add,[v(1),v(2)])]),s(add,[s(add,[v(0),v(1)]),v(2)]))],
+ [s(add,[s(add,[s(lit,[i(1)]),s(lit,[i(2)])]),s(lit,[i(3)])]),
+  s(add,[s(lit,[i(4)]),s(add,[s(lit,[i(5)]),s(lit,[i(6)])])])],
+ 10,
+ [check(true,s(add,[s(add,[s(lit,[i(1)]),s(lit,[i(2)])]),s(lit,[i(3)])]),
+             s(add,[s(lit,[i(1)]),s(add,[s(lit,[i(2)]),s(lit,[i(3)])])])),
+  check(true,s(add,[s(lit,[i(4)]),s(add,[s(lit,[i(5)]),s(lit,[i(6)])])]),
+             s(add,[s(add,[s(lit,[i(4)]),s(lit,[i(5)])]),s(lit,[i(6)])]))]).

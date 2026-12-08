@@ -1,0 +1,758 @@
+% Hindley-Milner inference for the bootstrap expression core. Types share
+% the explicit term representation with subst.kl1: a(int), v(ID),
+% s(arrow,[Argument,Result]), and s(ref,[Element]). Schemes keep quantified
+% variable IDs separate from ordinary substitutions.
+:- module kml_type.
+
+prelude(Env) :- true |
+    Lookup = s(table_result,[v(0)]),
+    Env = [ctor_binding(exception,[],[a(atom)],a(exception)),
+           ctor_binding(table_lookup(missing),[0],[],Lookup),
+           ctor_binding(table_lookup(found),[0],[v(0)],Lookup)].
+
+infer(Expr, Result) :- true |
+    infer_program([], Expr, Result).
+
+infer_program(Declarations, Expr, Result) :- true |
+    signatures(Declarations, [], Signatures),
+    prepare_program(Signatures, Declarations, Expr, Result).
+
+prepare_program(error(E), _, _, Result) :- true | Result = error(E).
+prepare_program(ok(Signatures), Declarations, Expr, Result) :- true |
+    prelude(Prelude), constructors(Declarations, Signatures, Prelude, Built),
+    infer_with_constructors(Built, Expr, Result).
+
+infer_with_constructors(error(E), _, Result) :- true | Result = error(E).
+infer_with_constructors(ok(Env), Expr, Result) :- true |
+    check(Expr, Env, 0, [], Checked), finish(Checked, Result).
+
+finish(error(E), Out) :- true | Out = error(E).
+finish(ok(T,_,S), Out) :- true | subst:resolve(T, S, Resolved), Out = ok(Resolved).
+
+check(literal(V), _, N, S, Out) :- true |
+    literal_type(V, Type), known_type(Type, N, S, Out).
+check(table_op(Op,Args), Env, N, S, Out) :- true |
+    Table = s(table,[v(N)]), Next := N + 1,
+    table_types(Op, v(N), Table, Next, Types), check_constructor(Types, Op, Args, Env, S, Out).
+check(text_literal(Bytes), _, N, S, Out) :- true |
+    kml_string:literal(Bytes, Parsed), text_literal_type(Parsed, N, S, Out).
+check(string_binary(Op,A,B), Env, N, S, Out) :- true |
+    text_operator(Op, Type), check_string_binary(Type, A, B, Env, N, S, Out).
+check(exact_integer(Text), _, N, S, Out) :- true |
+    kml_integer:parse(Text, Parsed), exact_literal_type(Parsed, N, S, Out).
+check(exact_binary(Op,A,B), Env, N, S, Out) :- true |
+    exact_operator(Op, Valid), exact_operator_type(Valid, A, B, Env, N, S, Out).
+check(var(Name), Env, N, S, Out) :- true |
+    lookup(Env, Name, Scheme), use_scheme(Scheme, Name, N, S, Out).
+check(lambda(Name,Body), Env, N, S, Out) :- true |
+    Next := N + 1, bind_name(Name, v(N), Env, Local),
+    check(Body, Local, Next, S, Result),
+    resume(Result, function(v(N)), Out).
+check(apply(F,A), Env, N, S, Out) :- true |
+    check(F, Env, N, S, Result), resume(Result, argument(A,Env), Out).
+check(let(Name,E,Body), Env, N, S, Out) :- true |
+    check(E, Env, N, S, Result), resume(Result, binding(Name,E,Body,Env), Out).
+check(let_rec(Name,Arg,F,Body), Env, N, S, Out) :- true |
+    R := N + 1, Next := R + 1, T = s(arrow,[v(N),v(R)]),
+    bind_name(Name, T, Env, Recursive), bind_name(Arg, v(N), Recursive, Local),
+    check(F, Local, Next, S, Result),
+    resume(Result, recursive_return(T,v(R),Name,Body,Env), Out).
+check(ref(E), Env, N, S, Out) :- true |
+    check(E, Env, N, S, Result), resume(Result, reference, Out).
+check(deref(E), Env, N, S, Out) :- true |
+    check(E, Env, N, S, Result), resume(Result, dereference, Out).
+check(assign(Ref,E), Env, N, S, Out) :- true |
+    check(Ref, Env, N, S, Result), resume(Result, assigned(E,Env), Out).
+check(seq(E,Body), Env, N, S, Out) :- true |
+    check(E, Env, N, S, Result), resume(Result, sequence(Body,Env), Out).
+check(ctor(Tag,Args), Env, N, S, Out) :- true |
+    constructor_instance(Tag, Env, N, Instance),
+    check_constructor(Instance, Tag, Args, Env, S, Out).
+check(match(E,Cases), Env, N, S, Out) :- true |
+    check(E, Env, N, S, Result), resume(Result, match_cases(Cases,Env), Out).
+check(raise(E), Env, N, S, Out) :- true |
+    check(E, Env, N, S, Result), resume(Result, raised_value, Out).
+check(handle(E,Name,Handler), Env, N, S, Out) :- true |
+    check(E, Env, N, S, Result), resume(Result, handler(Name,Handler,Env), Out).
+otherwise.
+check(E, _, _, _, Out) :- true | Out = error(unsupported_expression(E)).
+
+table_types(empty, _, Table, N, Types) :- true | Types = instance([],Table,N).
+table_types(get, V, Table, N, Types) :- true |
+    Types = instance([Table,a(string)],s(table_result,[V]),N).
+table_types(put, V, Table, N, Types) :- true | Types = instance([Table,a(string),V],Table,N).
+table_types(remove, _, Table, N, Types) :- true | Types = instance([Table,a(string)],Table,N).
+otherwise.
+table_types(_, _, _, _, Types) :- true | Types = error(invalid_table_operator).
+
+text_literal_type(ok(_), N, S, Out) :- true | Out = ok(a(string),N,S).
+text_literal_type(error(E), _, _, Out) :- true | Out = error(E).
+
+text_operator(concat, Type) :- true | Type = string.
+text_operator(equal, Type) :- true | Type = bool.
+otherwise.
+text_operator(_, Type) :- true | Type = invalid.
+
+check_string_binary(invalid, _, _, _, _, _, Out) :- true | Out = error(invalid_string_operator).
+otherwise.
+check_string_binary(Type, A, B, Env, N, S, Out) :- true |
+    check(A, Env, N, S, Left), resume(Left, text_right(B,Env,Type), Out).
+
+exact_literal_type(ok(_), N, S, Out) :- true | Out = ok(a(exact_int),N,S).
+exact_literal_type(error(E), _, _, Out) :- true | Out = error(E).
+
+exact_operator(add, Valid) :- true | Valid = true.
+exact_operator(subtract, Valid) :- true | Valid = true.
+exact_operator(multiply, Valid) :- true | Valid = true.
+otherwise.
+exact_operator(_, Valid) :- true | Valid = false.
+
+exact_operator_type(false, _, _, _, _, _, Out) :- true | Out = error(invalid_integer_operator).
+exact_operator_type(true, A, B, Env, N, S, Out) :- true |
+    check(A, Env, N, S, Left), resume(Left, exact_right(B,Env), Out).
+
+literal_type(unit, Type) :- true | Type = some(a(unit)).
+literal_type(true, Type) :- true | Type = some(a(bool)).
+literal_type(false, Type) :- true | Type = some(a(bool)).
+literal_type(V, Type) :- integer(V) | Type = some(a(int)).
+literal_type(V, Type) :- generic:float(V) | Type = some(a(float)).
+literal_type(V, Type) :- string(V,_,8) | Type = some(a(string)).
+otherwise.
+literal_type(V, Type) :- atom(V) | Type = some(a(atom)).
+otherwise.
+literal_type(_, Type) :- true | Type = none.
+
+known_type(some(T), N, S, Out) :- true | Out = ok(T,N,S).
+known_type(none, _, _, Out) :- true | Out = error(invalid_literal).
+
+bind_name(Name, T, Env, Local) :- true | Local = [binding(Name,scheme([],T))|Env].
+
+lookup([], _, Out) :- true | Out = none.
+lookup([binding(Name,Scheme)|_], Name, Out) :- true | Out = some(Scheme).
+otherwise.
+lookup([_|Env], Name, Out) :- true | lookup(Env, Name, Out).
+
+use_scheme(none, Name, _, _, Out) :- true | Out = error(unbound(Name)).
+use_scheme(some(fixed_scheme(Arity,T)), _, N, S, Out) :- true |
+    parameters(0, Arity, IDs, _), fresh_ids(IDs, N, Next, [], Renaming),
+    rename_type(T, Renaming, Fresh), Out = ok(Fresh,Next,S).
+use_scheme(some(scheme(Vars,T)), _, N, S, Out) :- true |
+    subst:resolve(T, S, R),
+    fresh_ids(Vars, N, Next, [], Renaming),
+    subst:resolve(R, Renaming, Fresh), Out = ok(Fresh,Next,S).
+
+fresh_ids([], N, Next, S, Out) :- true | Next = N, Out = S.
+fresh_ids([K|Ks], N, Next, S, Out) :- true |
+    subst:bind(K, v(N), S, Updated), More := N + 1,
+    fresh_ids(Ks, More, Next, Updated, Out).
+
+resume(error(E), _, Out) :- true | Out = error(E).
+resume(ok(T,N,S), K, Out) :- true | continue(K, T, N, S, Out).
+
+continue(text_right(B,Env,Type), T, N, S, Out) :- true |
+    constrain(T, a(string), a(string), N, S, Checked),
+    resume(Checked, text_operand(B,Env,Type), Out).
+continue(text_operand(B,Env,Type), _, N, S, Out) :- true |
+    check(B, Env, N, S, Checked), resume(Checked, text_result(Type), Out).
+continue(text_result(Type), T, N, S, Out) :- true |
+    constrain(T, a(string), a(Type), N, S, Out).
+continue(exact_right(B,Env), T, N, S, Out) :- true |
+    constrain(T, a(exact_int), a(exact_int), N, S, Checked),
+    resume(Checked, exact_field(B,Env), Out).
+continue(exact_field(B,Env), _, N, S, Out) :- true |
+    check(B, Env, N, S, Right), resume(Right, exact_result, Out).
+continue(exact_result, T, N, S, Out) :- true |
+    constrain(T, a(exact_int), a(exact_int), N, S, Out).
+continue(function(A), T, N, S, Out) :- true | Out = ok(s(arrow,[A,T]),N,S).
+continue(argument(E,Env), F, N, S, Out) :- true |
+    check(E, Env, N, S, Result), resume(Result, application(F), Out).
+continue(application(F), A, N, S, Out) :- true |
+    Next := N + 1, constrain(F, s(arrow,[A,v(N)]), v(N), Next, S, Out).
+continue(binding(Name,E,Body,Env), T, N, S, Out) :- true |
+    nonexpansive(E, Value), quantify(Value, T, Env, S, Scheme),
+    check(Body, [binding(Name,Scheme)|Env], N, S, Out).
+continue(recursive_return(F,R,Name,Body,Env), T, N, S, Out) :- true |
+    constrain(T, R, F, N, S, Result), resume(Result, recursive_body(Name,Body,Env), Out).
+continue(recursive_body(Name,Body,Env), F, N, S, Out) :- true |
+    quantify(true, F, Env, S, Scheme),
+    check(Body, [binding(Name,Scheme)|Env], N, S, Out).
+continue(reference, T, N, S, Out) :- true | Out = ok(s(ref,[T]),N,S).
+continue(dereference, T, N, S, Out) :- true |
+    Next := N + 1, constrain(T, s(ref,[v(N)]), v(N), Next, S, Out).
+continue(assigned(E,Env), Ref, N, S, Out) :- true |
+    check(E, Env, N, S, Result), resume(Result, assign_value(Ref), Out).
+continue(assign_value(Ref), T, N, S, Out) :- true |
+    constrain(Ref, s(ref,[T]), a(unit), N, S, Out).
+continue(export_annotation(Expected), Actual, N, S, Out) :- true |
+    constrain(Actual, Expected, Expected, N, S, Out).
+continue(sequence(Body,Env), _, N, S, Out) :- true | check(Body, Env, N, S, Out).
+
+continue(constructor_arg(Expected,Args,Types,Tag,Env,Result), Actual, N, S, Out) :- true |
+    constrain(Actual, Expected, Result, N, S, Checked),
+    resume(Checked, constructor_rest(Tag,Args,Types,Env), Out).
+continue(constructor_rest(Tag,Args,Types,Env), Result, N, S, Out) :- true |
+    check_fields(Args, Types, Tag, Env, Result, N, S, Out).
+continue(match_cases(Cases,Env), Scrutinee, N, S, Out) :- true |
+    Next := N + 1, check_arms(Cases, Env, Scrutinee, v(N), Next, S, Arms),
+    resume(Arms, exhaustive(Cases,Scrutinee,Env), Out).
+continue(exhaustive(Cases,Scrutinee,Env), T, N, S, Out) :- true |
+    subst:resolve(Scrutinee, S, Resolved),
+    kml_coverage:covers(Cases, Resolved, Env, Covers),
+    coverage_result(Covers, Resolved, T, N, S, Out).
+continue(arm_result(Rest,Env,Scrutinee,Result), T, N, S, Out) :- true |
+    constrain(T, Result, Result, N, S, Checked),
+    resume(Checked, match_rest(Rest,Env,Scrutinee), Out).
+continue(match_rest(Rest,Env,Scrutinee), Result, N, S, Out) :- true |
+    check_arms(Rest, Env, Scrutinee, Result, N, S, Out).
+continue(raised_value, T, N, S, Out) :- true |
+    Next := N + 1,
+    constrain(T, a(exception), v(N), Next, S, Out).
+continue(handler(Name,Body,Env), Protected, N, S, Out) :- true |
+    bind_name(Name, a(exception), Env, Local),
+    check(Body, Local, N, S, Result), resume(Result, handler_return(Protected), Out).
+continue(handler_return(Protected), Handler, N, S, Out) :- true |
+    constrain(Protected, Handler, Protected, N, S, Out).
+
+coverage_result(true, _, T, N, S, Out) :- true | Out = ok(T,N,S).
+coverage_result(false, Type, _, _, _, Out) :- true | Out = error(nonexhaustive_match(Type)).
+
+constrain(A, B, Type, N, S, Out) :- true |
+    subst:unify_checked(A, B, S, Bound), constrained(Bound, A, B, Type, N, S, Out).
+
+constrained(fail, A, B, _, _, S, Out) :- true |
+    subst:resolve(A, S, X), subst:resolve(B, S, Y), Out = error(type_mismatch(X,Y)).
+otherwise.
+constrained(S, _, _, T, N, _, Out) :- true | Out = ok(T,N,S).
+
+nonexpansive(table_op(empty,[]), Value) :- true | Value = true.
+nonexpansive(text_literal(_), Value) :- true | Value = true.
+nonexpansive(exact_integer(_), Value) :- true | Value = true.
+nonexpansive(literal(_), Value) :- true | Value = true.
+nonexpansive(var(_), Value) :- true | Value = true.
+nonexpansive(lambda(_,_), Value) :- true | Value = true.
+nonexpansive(ctor(_,Args), Value) :- true | values(Args, Value).
+otherwise.
+nonexpansive(_, Value) :- true | Value = false.
+
+values([], Value) :- true | Value = true.
+values([E|Es], Value) :- true |
+    nonexpansive(E, A), values(Es, B), datalog:head_ok(A,B,Value).
+otherwise.
+values(_, Value) :- true | Value = false.
+
+quantify(false, T, _, _, Scheme) :- true | Scheme = scheme([],T).
+quantify(true, T, Env, S, Scheme) :- true |
+    free_environment(Env, S, [], Taken),
+    subst:resolve(T, S, R),
+    free_type(R, Taken, [], Vars), Scheme = scheme(Vars,R).
+
+free_environment([], _, Vars, Out) :- true | Out = Vars.
+free_environment([ctor_binding(_,_,_,_)|Env], S, Vars, Out) :- true |
+    free_environment(Env, S, Vars, Out).
+free_environment([binding(_,fixed_scheme(_,_))|Env], S, Vars, Out) :- true |
+    free_environment(Env, S, Vars, Out).
+free_environment([binding(_,scheme(Bound,T))|Env], S, Vars, Out) :- true |
+    subst:resolve(T, S, Resolved),
+    free_type(Resolved, Bound, Vars, Local),
+    free_environment(Env, S, Local, Out).
+
+free_type(v(K), Bound, Vars, Out) :- true |
+    datalog:memb(Bound, K, Quantified), datalog:memb(Vars, K, Seen),
+    free_var(Quantified, Seen, K, Vars, Out).
+free_type(s(_,Types), Bound, Vars, Out) :- true | free_types(Types, Bound, Vars, Out).
+free_type(a(_), _, Vars, Out) :- true | Out = Vars.
+
+free_types([], _, Vars, Out) :- true | Out = Vars.
+free_types([T|Ts], Bound, Vars, Out) :- true |
+    free_type(T, Bound, Vars, Local), free_types(Ts, Bound, Local, Out).
+
+free_var(false, false, K, Vars, Out) :- true | Out = [K|Vars].
+otherwise.
+free_var(_, _, _, Vars, Out) :- true | Out = Vars.
+
+% Declarations use datatype(Name, TypeArity, [constructor(Tag, Fields)...])
+% or exception(Tag, Fields). Fields use the explicit type representation;
+% v(K) refers to parameter K. Constructor names are globally distinct.
+signatures([], Seen, Out) :- true | Out = ok(Seen).
+signatures([datatype(P,A,[_|_])|Rest], Seen, Out) :- atom(P), integer(A), A >= 0 |
+    signature_arity(P, Seen, Declared), signature_next(Declared, P, A, Rest, Seen, Out).
+signatures([exception(_,_)|Rest], Seen, Out) :- true | signatures(Rest, Seen, Out).
+otherwise.
+signatures(_, _, Out) :- true | Out = error(invalid_declaration).
+
+signature_next(none, P, A, Rest, Seen, Out) :- true |
+    signatures(Rest, [signature(P,A)|Seen], Out).
+signature_next(some(_), P, _, _, _, Out) :- true | Out = error(duplicate_datatype(P)).
+
+signature_arity(exact_int, _, R) :- true | R = some(0).
+signature_arity(int, _, R) :- true | R = some(0).
+signature_arity(bool, _, R) :- true | R = some(0).
+signature_arity(unit, _, R) :- true | R = some(0).
+signature_arity(float, _, R) :- true | R = some(0).
+signature_arity(atom, _, R) :- true | R = some(0).
+signature_arity(string, _, R) :- true | R = some(0).
+signature_arity(exception, _, R) :- true | R = some(0).
+signature_arity(table, _, R) :- true | R = some(1).
+signature_arity(table_result, _, R) :- true | R = some(1).
+signature_arity(ref, _, R) :- true | R = some(1).
+signature_arity(arrow, _, R) :- true | R = some(2).
+otherwise.
+signature_arity(P, Declared, R) :- true | declared_arity(Declared, P, R).
+
+declared_arity([], _, R) :- true | R = none.
+declared_arity([signature(P,A)|_], P, R) :- true | R = some(A).
+otherwise.
+declared_arity([_|Rest], P, R) :- true | declared_arity(Rest, P, R).
+
+constructors([], _, Env, Out) :- true | Out = ok(Env).
+constructors([datatype(P,A,Ctors)|Rest], Signatures, Env, Out) :- true |
+    parameters(0, A, IDs, Vars),
+    nominal_type(P, Vars, Type),
+    constructor_declarations(Ctors, IDs, A, Type, Signatures, Env, Built),
+    next_declaration(Built, Rest, Signatures, Out).
+constructors([exception(P,Fields)|Rest], Signatures, Env, Out) :- true |
+    constructor_declarations([constructor(P,Fields)], [], 0, a(exception), Signatures, Env, Built),
+    next_declaration(Built, Rest, Signatures, Out).
+
+nominal_type(P, [], T) :- true | T = a(P).
+nominal_type(P, [V|Vs], T) :- true | T = s(P,[V|Vs]).
+
+parameters(I, A, IDs, Vars) :- I >= A | IDs = [], Vars = [].
+parameters(I, A, IDs, Vars) :- I < A |
+    IDs = [I|Rest], Vars = [v(I)|Tail], Next := I + 1, parameters(Next, A, Rest, Tail).
+
+constructor_declarations([], _, _, _, _, Env, Out) :- true | Out = ok(Env).
+constructor_declarations([constructor(Tag,Fields)|Rest], IDs, A, T, Signatures, Env, Out) :-
+    atom(Tag) |
+    constructor_lookup(Env, Tag, Existing), valid_types(Fields, A, Signatures, Valid),
+    add_constructor(Existing, Valid, Tag, Fields, IDs, A, T, Rest, Signatures, Env, Out).
+otherwise.
+constructor_declarations(_, _, _, _, _, _, Out) :- true | Out = error(invalid_constructor).
+
+add_constructor(some(_,_,_), _, Tag, _, _, _, _, _, _, _, Out) :- true |
+    Out = error(duplicate_constructor(Tag)).
+add_constructor(none, false, Tag, _, _, _, _, _, _, _, Out) :- true |
+    Out = error(invalid_constructor_type(Tag)).
+add_constructor(none, true, Tag, Fields, IDs, A, T, Rest, Signatures, Env, Out) :- true |
+    constructor_declarations(Rest, IDs, A, T, Signatures,
+                             [ctor_binding(Tag,IDs,Fields,T)|Env], Out).
+
+next_declaration(error(E), _, _, Out) :- true | Out = error(E).
+next_declaration(ok(Env), Rest, Signatures, Out) :- true |
+    constructors(Rest, Signatures, Env, Out).
+
+valid_types([], _, _, OK) :- true | OK = true.
+valid_types([T|Ts], A, Signatures, OK) :- true |
+    valid_type(T, A, Signatures, Head), valid_types(Ts, A, Signatures, Tail),
+    datalog:head_ok(Head, Tail, OK).
+otherwise.
+valid_types(_, _, _, OK) :- true | OK = false.
+
+valid_type(v(I), A, _, OK) :- integer(I), I >= 0, I < A | OK = true.
+valid_type(a(T), _, Signatures, OK) :- atom(T) |
+    signature_arity(T, Signatures, Found), arity_valid(Found, 0, OK).
+valid_type(s(T,[X|Xs]), A, Signatures, OK) :- atom(T) |
+    Args = [X|Xs],
+    valid_types(Args, A, Signatures, Valid), arity_when_valid(Valid, T, Args, Signatures, OK).
+otherwise.
+valid_type(_, _, _, OK) :- true | OK = false.
+
+arity_when_valid(false, _, _, _, OK) :- true | OK = false.
+arity_when_valid(true, T, Args, Sigs, OK) :- true |
+    datalog:count(Args, 0, N), signature_arity(T, Sigs, Found), arity_valid(Found, N, OK).
+
+arity_valid(some(N), N, OK) :- true | OK = true.
+otherwise.
+arity_valid(_, _, OK) :- true | OK = false.
+
+constructor_lookup([], _, Out) :- true | Out = none.
+constructor_lookup([ctor_binding(Tag,IDs,Args,T)|_], Tag, Out) :- true | Out = some(IDs,Args,T).
+otherwise.
+constructor_lookup([_|Env], Tag, Out) :- true | constructor_lookup(Env, Tag, Out).
+
+constructor_instance(Tag, Env, N, Out) :- true |
+    constructor_lookup(Env, Tag, Found), instantiate_constructor(Found, Tag, N, Out).
+
+instantiate_constructor(none, Tag, _, Out) :- true | Out = error(unknown_constructor(Tag)).
+instantiate_constructor(some(IDs,Args,T), _, N, Out) :- true |
+    fresh_ids(IDs, N, Next, [], Renaming),
+    rename_types(Args, Renaming, Fields), rename_type(T, Renaming, Type),
+    Out = instance(Fields,Type,Next).
+
+% Declaration parameter numbers and inference variable numbers are separate
+% namespaces. Substitute each declaration parameter once, without chasing IDs.
+rename_type(v(K), Renaming, Out) :- true | subst:lookup(K, Renaming, some(Out)).
+rename_type(a(A), _, Out) :- true | Out = a(A).
+rename_type(s(F,Ts), Renaming, Out) :- true |
+    rename_types(Ts, Renaming, Args), Out = s(F,Args).
+
+rename_types([], _, Out) :- true | Out = [].
+rename_types([T|Ts], Renaming, Out) :- true |
+    rename_type(T, Renaming, V), Out = [V|Rest], rename_types(Ts, Renaming, Rest).
+
+check_constructor(error(E), _, _, _, _, Out) :- true | Out = error(E).
+check_constructor(instance(Fields,Type,N), Tag, Args, Env, S, Out) :- true |
+    check_fields(Args, Fields, Tag, Env, Type, N, S, Out).
+
+check_fields([], [], _, _, T, N, S, Out) :- true | Out = ok(T,N,S).
+check_fields([E|Es], [A|As], Tag, Env, T, N, S, Out) :- true |
+    check(E, Env, N, S, Result),
+    resume(Result, constructor_arg(A,Es,As,Tag,Env,T), Out).
+otherwise.
+check_fields(_, _, Tag, _, _, _, _, Out) :- true | Out = error(constructor_arity(Tag)).
+
+check_arms([], _, _, T, N, S, Out) :- true | Out = ok(T,N,S).
+check_arms([arm(P,E)|Rest], Env, Expected, T, N, S, Out) :- true |
+    check_pattern(P, Expected, Env, [], N, S, Pattern),
+    check_arm(Pattern, E, Rest, Env, Expected, T, Out).
+otherwise.
+check_arms(_, _, _, _, _, _, Out) :- true | Out = error(invalid_match_arms).
+
+check_arm(error(E), _, _, _, _, _, Out) :- true | Out = error(E).
+check_arm(pat(Names,N,S), E, Rest, Env, Expected, T, Out) :- true |
+    datalog:add_specs(Names, Env, Local),
+    check(E, Local, N, S, Checked), resume(Checked, arm_result(Rest,Env,Expected,T), Out).
+
+check_pattern(wildcard, _, _, Names, N, S, Out) :- true | Out = pat(Names,N,S).
+check_pattern(bind(Name), T, _, Names, N, S, Out) :- atom(Name) |
+    lookup(Names, Name, Existing), pattern_name(Existing, Name, T, Names, N, S, Out).
+check_pattern(text_literal(Bytes), T, _, Names, N, S, Out) :- true |
+    kml_string:literal(Bytes, Parsed), text_literal_type(Parsed, N, S, Literal),
+    pattern_literal(Literal, T, Names, Out).
+check_pattern(exact_integer(Text), T, _, Names, N, S, Out) :- true |
+    kml_integer:parse(Text, Parsed), exact_literal_type(Parsed, N, S, Literal),
+    pattern_literal(Literal, T, Names, Out).
+check_pattern(literal(V), T, _, Names, N, S, Out) :- true |
+    literal_type(V, Type), known_type(Type, N, S, Literal),
+    pattern_literal(Literal, T, Names, Out).
+check_pattern(ctor(Tag,Ps), Expected, Env, Names, N, S, Out) :- true |
+    constructor_instance(Tag, Env, N, Instance),
+    pattern_constructor(Instance, Tag, Ps, Expected, Env, Names, S, Out).
+otherwise.
+check_pattern(_, _, _, _, _, _, Out) :- true | Out = error(invalid_pattern).
+
+pattern_name(none, Name, T, Names, N, S, Out) :- true |
+    bind_name(Name, T, Names, Local), Out = pat(Local,N,S).
+pattern_name(some(_), Name, _, _, _, _, Out) :- true |
+    Out = error(duplicate_pattern_variable(Name)).
+
+pattern_literal(error(E), _, _, Out) :- true | Out = error(E).
+pattern_literal(ok(T,N,S), Expected, Names, Out) :- true |
+    constrain(T, Expected, T, N, S, Checked), pattern_done(Checked, Names, Out).
+
+pattern_done(error(E), _, Out) :- true | Out = error(E).
+pattern_done(ok(_,N,S), Names, Out) :- true | Out = pat(Names,N,S).
+
+pattern_constructor(error(E), _, _, _, _, _, _, Out) :- true | Out = error(E).
+pattern_constructor(instance(Fields,T,N), Tag, Ps, Expected, Env, Names, S, Out) :- true |
+    constrain(T, Expected, T, N, S, Checked), pattern_args(Checked, Tag, Ps, Fields, Env, Names, Out).
+
+pattern_args(error(E), _, _, _, _, _, Out) :- true | Out = error(E).
+pattern_args(ok(_,N,S), Tag, Ps, Fields, Env, Names, Out) :- true |
+    pattern_fields(Ps, Fields, Tag, Env, Names, N, S, Out).
+
+pattern_fields([], [], _, _, Names, N, S, Out) :- true | Out = pat(Names,N,S).
+pattern_fields([P|Ps], [A|As], Tag, Env, Names, N, S, Out) :- true |
+    check_pattern(P, A, Env, Names, N, S, Checked),
+    pattern_fields_next(Checked, Ps, As, Tag, Env, Out).
+otherwise.
+pattern_fields(_, _, Tag, _, _, _, _, Out) :- true | Out = error(constructor_arity(Tag)).
+
+pattern_fields_next(error(E), _, _, _, _, Out) :- true | Out = error(E).
+pattern_fields_next(pat(Names,N,S), Ps, As, Tag, Env, Out) :- true |
+    pattern_fields(Ps, As, Tag, Env, Names, N, S, Out).
+
+% Bootstrap opaque ascription. Each structure owns one fresh nominal type,
+% and exports fully specified monomorphic values. Implementations see the
+% representation; the client sees only the qualified export bindings.
+seal_program(Declarations, Structures, Client, Result) :- true |
+    signatures(Declarations, [], Signatures),
+    seal_prepare(Signatures, Declarations, Structures, Client, Result).
+
+seal_prepare(error(E), _, _, _, Result) :- true | Result = error(E).
+seal_prepare(ok(Signatures), Declarations, Structures, Client, Result) :- true |
+    prelude(Prelude), constructors(Declarations, Signatures, Prelude, Built),
+    seal_structures(Built, Signatures, Structures, Client, Result).
+
+seal_structures(error(E), _, _, _, Result) :- true | Result = error(E).
+seal_structures(ok(Constructors), Signatures, Structures, Client, Result) :- true |
+    structures(Structures, Signatures, Constructors, [], Constructors, Checked),
+    seal_client(Checked, Client, Result).
+
+structures([], _, _, _, Env, Out) :- true | Out = ok(Env,[]).
+structures([structure(Module,Abstract,Representation,Exports)|Rest], Sigs, Constructors,
+           Modules, Env, Out) :- atom(Module), atom(Abstract) |
+    datalog:memb(Modules, Module, Duplicate),
+    prepare_structure(Duplicate, Module, Abstract, Representation, Exports,
+                      Sigs, Constructors, Env, Checked),
+    next_structure(Checked, Rest, Sigs, Constructors, [Module|Modules], Out).
+otherwise.
+structures(_, _, _, _, _, Out) :- true | Out = error(invalid_structure).
+
+prepare_structure(true, Module, _, _, _, _, _, _, Out) :- true |
+    Out = error(duplicate_structure(Module)).
+prepare_structure(false, Module, Abstract, Repr, Entries, Sigs, Constructors, Env, Out) :- true |
+    separate_private_types(Entries, Decls, Values),
+    signatures(Decls, Sigs, Checked),
+    structure_types(Checked, Decls, Values, Module, Abstract, Repr, Sigs, Constructors, Env, Out).
+
+separate_private_types([], Decls, Values) :- true | Decls = [], Values = [].
+separate_private_types([private_declaration(D)|Rest], Decls, Values) :- true |
+    Decls = [D|More], separate_private_types(Rest, More, Values).
+otherwise.
+separate_private_types([V|Rest], Decls, Values) :- true |
+    Values = [V|More], separate_private_types(Rest, Decls, More).
+
+structure_types(error(E), _, _, _, _, _, _, _, _, Out) :- true | Out = error(E).
+structure_types(ok(Sigs), Decls, Values, Module, Abstract, Repr, Public, Constructors, Env, Out) :- true |
+    valid_type(Repr, 0, Sigs, Valid), constructors(Decls, Sigs, Constructors, Built),
+    private_constructor_tags(Decls, [], Tags),
+    structure_representation(Valid, Built, Values, Module, Abstract, Repr, Public, Env, Tags, Out).
+
+structure_representation(false, _, _, Module, _, _, _, _, _, Out) :- true |
+    Out = error(invalid_representation(Module)).
+structure_representation(true, error(E), _, _, _, _, _, _, _, Out) :- true | Out = error(E).
+structure_representation(true, ok(Constructors), Values, Module, Abstract, Repr, Sigs, Env, Tags, Out) :- true |
+    Brand = a(opaque(Module,Abstract)),
+    Context = structure_context(Module,Repr,Brand,Sigs),
+    import_public(Env, Constructors, Internal),
+    Definitions = definitions(Internal,0,[],Env),
+    structure_values(Values, Context, Definitions, Checked),
+    package_structure(Checked, Module, Tags, Out).
+
+import_public([], Tail, Out) :- true | Out = Tail.
+import_public([binding(Key,Scheme)|Rest], Tail, Out) :- true |
+    Out = [binding(Key,Scheme)|More], import_public(Rest, Tail, More).
+import_public([ctor_binding(_,_,_,_)|Rest], Tail, Out) :- true |
+    import_public(Rest, Tail, Out).
+
+private_constructor_tags([], Tags, Out) :- true | Out = Tags.
+private_constructor_tags([exception(Tag,_)|Rest], Tags, Out) :- true |
+    private_constructor_tags(Rest, [Tag|Tags], Out).
+private_constructor_tags([datatype(_,_,Ctors)|Rest], Tags, Out) :- true |
+    datatype_tags(Ctors, Tags, More), private_constructor_tags(Rest, More, Out).
+otherwise.
+private_constructor_tags(_, Tags, Out) :- true | Out = Tags.
+
+datatype_tags([], Tags, Out) :- true | Out = Tags.
+datatype_tags([constructor(Tag,_)|Rest], Tags, Out) :- true |
+    datatype_tags(Rest, [Tag|Tags], Out).
+otherwise.
+datatype_tags(_, Tags, Out) :- true | Out = Tags.
+
+next_structure(error(E), _, _, _, _, Out) :- true | Out = error(E).
+next_structure(ok(Env,Bindings), Rest, Sigs, Constructors, Modules, Out) :- true |
+    structures(Rest, Sigs, Constructors, Modules, Env, Checked), add_exports(Checked, Bindings, Out).
+
+structure_values([], _, definitions(_,_,_,Public), Out) :- true |
+    Out = ok(Public,[],[],[]).
+structure_values([private(Name,Expr)|Rest], Context,
+                 definitions(Internal,N,S,Public), Out) :- atom(Name) |
+    lookup(Internal, Name, Found),
+    private_value(Found, Name, Expr, Rest, Context, definitions(Internal,N,S,Public), Out).
+structure_values([export(Name,Type,Expr)|Rest], Context, State, Out) :- atom(Name) |
+    structure_export(Context, State, Name, Type, Expr, Rest, Out).
+otherwise.
+structure_values(_, _, _, Out) :- true | Out = error(invalid_exports).
+
+private_value(some(_), Name, _, _, _, _, Out) :- true | Out = error(duplicate_local(Name)).
+private_value(none, Name, Expr, Rest, Context, definitions(Internal,N,S,Public), Out) :- true |
+    check(Expr, Internal, N, S, Checked),
+    private_checked(Checked, Name, Expr, Rest, Context, Internal, Public, Out).
+
+private_checked(error(E), _, _, _, _, _, _, Out) :- true | Out = error(E).
+private_checked(ok(T,N,S), Name, Expr, Rest, Context, Internal, Public, Out) :- true |
+    nonexpansive(Expr, Value), quantify(Value, T, Internal, S, Scheme),
+    structure_values(Rest, Context, definitions([binding(Name,Scheme)|Internal],N,S,Public), Checked),
+    prepend_definition(Checked, definition(Name,Expr), Out).
+
+structure_export(structure_context(Module,Repr,Brand,Sigs), State, Name, Type, Expr, Rest, Out) :- true |
+    State = definitions(Internal,_,_,Public),
+    Context = structure_context(Module,Repr,Brand,Sigs),
+    Key = qualified(Module,Name), lookup(Public, Key, Found), lookup(Internal, Name, Local),
+    export_types(Type, Repr, Brand, Sigs, Types),
+    check_export(Found, Local, Types, Key, Expr, State, Checked),
+    next_export(Checked, Rest, Context, State, Name, Key, Expr, Out).
+
+export_types(forall(Arity,Type), Repr, Brand, Sigs, Out) :- integer(Arity), Arity > 0 |
+    export_type(Arity, Type, Repr, Brand, Sigs, Out).
+otherwise.
+export_types(Type, Repr, Brand, Sigs, Out) :- true |
+    export_type(0, Type, Repr, Brand, Sigs, Out).
+
+export_type(Arity, Type, Repr, Brand, Sigs, Out) :- true |
+    signature_type(Type, Repr, Impl),
+    signature_type(Type, a(unit), Signature),
+    valid_type(Signature, Arity, Sigs, Valid),
+    export_type_result(Valid, Arity, Type, Brand, Impl, Out).
+
+export_type_result(false, _, _, _, _, Out) :- true | Out = invalid.
+export_type_result(true, Arity, Type, Brand, Impl, Out) :- true |
+    signature_type(Type, Brand, Public), Out = types(Arity,Impl,Public).
+
+signature_type(abstract, Replacement, Out) :- true | Out = Replacement.
+signature_type(s(F,Args), Replacement, Out) :- true |
+    signature_types(Args, Replacement, Types), Out = s(F,Types).
+otherwise.
+signature_type(Type, _, Out) :- true | Out = Type.
+
+signature_types([], _, Out) :- true | Out = [].
+signature_types([T|Ts], Replacement, Out) :- true |
+    signature_type(T, Replacement, Head), signature_types(Ts, Replacement, Tail),
+    Out = [Head|Tail].
+otherwise.
+signature_types(_, _, Out) :- true | Out = invalid.
+
+check_export(some(_), _, _, Key, _, _, Out) :- true | Out = error(duplicate_export(Key)).
+check_export(none, some(_), _, qualified(_,Name), _, _, Out) :- true |
+    Out = error(duplicate_local(Name)).
+check_export(none, none, invalid, Key, _, _, Out) :- true | Out = error(invalid_export_type(Key)).
+check_export(none, none, types(Arity,Impl,Public), Key, Expr, definitions(Internal,N,S,_), Out) :- true |
+    check(Expr, Internal, N, S, Inferred),
+    check_export_type(Arity, Impl, Expr, Internal, Key, Inferred, Checked),
+    export_result(Checked, Key, Arity, Impl, Public, Out).
+
+check_export_type(_, _, _, _, _, error(E), Out) :- true | Out = error(E).
+check_export_type(0, Impl, _, _, _, ok(T,N,S), Out) :- true |
+    constrain(T, Impl, Impl, N, S, Out).
+check_export_type(Arity, Impl, Expr, Internal, Key, ok(T,N,S), Out) :- Arity > 0 |
+    nonexpansive(Expr, Value),
+    check_polymorphic(Value, Arity, Impl, Internal, Key, T, N, S, Out).
+
+check_polymorphic(false, _, _, _, _, _, _, _, Out) :- true |
+    Out = error(polymorphic_value_restriction).
+check_polymorphic(true, Arity, Impl, Internal, Key, T, N, S, Out) :- true |
+    signature_skolems(0, Arity, Key, [], Rigid),
+    subst:resolve(Impl, Rigid, Expected),
+    free_environment(Internal, S, [], Weak),
+    constrain(T, Expected, Expected, N, S, Checked),
+    prevent_escape(Checked, Weak, Out).
+
+% Signature schemes are closed templates. Their local variable indices
+% are instantiated separately from the current inference substitution.
+signature_skolems(I, Arity, _, S, R) :- I >= Arity | R = S.
+signature_skolems(I, Arity, Key, S, R) :- I < Arity |
+    Next := I + 1,
+    subst:bind(I, a(signature_skolem(Key,I)), S, More),
+    signature_skolems(Next, Arity, Key, More, R).
+
+prevent_escape(error(E), _, Out) :- true | Out = error(E).
+prevent_escape(ok(T,N,S), Weak, Out) :- true |
+    weak_skolem(Weak, S, Found), checked_escape(Found, T, N, S, Out).
+
+weak_skolem([], _, Out) :- true | Out = false.
+weak_skolem([Id|Ids], S, Out) :- true |
+    subst:resolve(v(Id), S, T), has_skolem(T, Found), weak_next(Found, Ids, S, Out).
+
+weak_next(true, _, _, Out) :- true | Out = true.
+weak_next(false, Ids, S, Out) :- true | weak_skolem(Ids, S, Out).
+
+has_skolem(a(signature_skolem(_,_)), Out) :- true | Out = true.
+has_skolem(s(_,Types), Out) :- true | has_skolems(Types, Out).
+otherwise.
+has_skolem(_, Out) :- true | Out = false.
+
+has_skolems([], Out) :- true | Out = false.
+has_skolems([T|Ts], Out) :- true |
+    has_skolem(T, A), has_skolems(Ts, B), skolem_or(A, B, Out).
+
+skolem_or(true, _, Out) :- true | Out = true.
+skolem_or(false, B, Out) :- true | Out = B.
+
+checked_escape(true, _, _, _, Out) :- true | Out = error(polymorphic_reference_escape).
+checked_escape(false, T, N, S, Out) :- true | Out = ok(T,N,S).
+
+export_result(error(E), Key, _, _, _, Out) :- true | Out = error(export_mismatch(Key,E)).
+export_result(ok(_,N,S), _, Arity, Impl, Public, Out) :- true |
+    Out = ok(fixed_scheme(Arity,Impl),fixed_scheme(Arity,Public),N,S).
+
+next_export(error(E), _, _, _, _, _, _, Out) :- true | Out = error(E).
+next_export(ok(Impl,Exposed,N,S), Rest, Context, definitions(Internal,_,_,Public),
+            Name, Key, Expr, Out) :- true |
+    Local = [binding(Name,Impl)|Internal],
+    Client = [binding(Key,Exposed)|Public],
+    structure_values(Rest, Context, definitions(Local,N,S,Client), Checked),
+    prepend_export(Checked, definition(Name,Expr), var(Name), bind(Key), Out).
+
+prepend_definition(error(E), _, Out) :- true | Out = error(E).
+prepend_definition(ok(Public,Defs,Values,Patterns), Def, Out) :- true |
+    Out = ok(Public,[Def|Defs],Values,Patterns).
+
+prepend_export(error(E), _, _, _, Out) :- true | Out = error(E).
+prepend_export(ok(Public,Defs,Values,Patterns), Def, Value, Pattern, Out) :- true |
+    Out = ok(Public,[Def|Defs],[Value|Values],[Pattern|Patterns]).
+
+package_structure(error(E), _, _, Out) :- true | Out = error(E).
+package_structure(ok(Public,Defs,Values,Patterns), Module, Tags, Out) :- true |
+    Tag = structure_exports(Module),
+    link_definitions(Defs, ctor(Tag,Values), Local),
+    qualify_constructors(Tags, Local, Module, Package),
+    Out = ok(Public,[package(Package,ctor(Tag,Patterns))]).
+
+% Rename checked constructor expressions and patterns throughout the
+% implementation, including private exception tags carried across calls.
+qualify_constructors([], Term, _, Out) :- true | Out = Term.
+qualify_constructors([T|Ts], Term, Module, Out) :- true |
+    qualify_term(Term, [T|Ts], Module, Out).
+
+qualify_term(ctor(Tag,Fields), Tags, Module, Out) :- true |
+    datalog:memb(Tags, Tag, Private),
+    qualified_tag(Private, Module, Tag, Qualified),
+    qualify_terms(Fields, Tags, Module, Args), Out = ctor(Qualified,Args).
+qualify_term(var(Name), _, _, Out) :- true | Out = var(Name).
+qualify_term(bind(Name), _, _, Out) :- true | Out = bind(Name).
+qualify_term(literal(Value), _, _, Out) :- true | Out = literal(Value).
+qualify_term(lambda(Name,Body), Tags, Module, Out) :- true |
+    qualify_term(Body, Tags, Module, B), Out = lambda(Name,B).
+qualify_term(let(Name,Value,Body), Tags, Module, Out) :- true |
+    qualify_term(Value, Tags, Module, V), qualify_term(Body, Tags, Module, B),
+    Out = let(Name,V,B).
+qualify_term(let_rec(Name,Arg,Value,Body), Tags, Module, Out) :- true |
+    qualify_term(Value, Tags, Module, V), qualify_term(Body, Tags, Module, B),
+    Out = let_rec(Name,Arg,V,B).
+qualify_term(handle(Protected,Name,Handler), Tags, Module, Out) :- true |
+    qualify_term(Protected, Tags, Module, E), qualify_term(Handler, Tags, Module, H),
+    Out = handle(E,Name,H).
+qualify_term([H|T], Tags, Module, Out) :- true |
+    qualify_term(H, Tags, Module, Head),
+    qualify_term(T, Tags, Module, Tail), Out = [Head|Tail].
+otherwise.
+qualify_term(Term, Tags, Module, Out) :- functor(Term,F,A), A > 0 |
+    qualify_arguments(1, A, Term, Tags, Module, Args),
+    functor_table:(Out =.. [F|Args]).
+otherwise.
+qualify_term(Term, _, _, Out) :- true | Out = Term.
+
+qualify_arguments(I, A, _, _, _, Out) :- I > A | Out = [].
+qualify_arguments(I, A, Term, Tags, Module, Out) :- I =< A, arg(I,Term,Arg) |
+    qualify_term(Arg, Tags, Module, Head), Out = [Head|Rest],
+    Next := I + 1, qualify_arguments(Next, A, Term, Tags, Module, Rest).
+
+qualify_terms([], _, _, Out) :- true | Out = [].
+qualify_terms([Arg|Args], Tags, Module, Out) :- true |
+    qualify_term(Arg, Tags, Module, Head), Out = [Head|Rest],
+    qualify_terms(Args, Tags, Module, Rest).
+
+qualified_tag(true, Module, Tag, Out) :- true | Out = private_constructor(Module,Tag).
+qualified_tag(false, _, Tag, Out) :- true | Out = Tag.
+
+link_definitions([], Body, Expr) :- true | Expr = Body.
+link_definitions([definition(Name,Value)|Rest], Body, Expr) :- true |
+    link_definitions(Rest, Body, Scope), Expr = let(Name,Value,Scope).
+
+add_exports(error(E), _, Out) :- true | Out = error(E).
+add_exports(ok(Env,Tail), Bindings, Out) :- true |
+    datalog:add_specs(Bindings, Tail, All), Out = ok(Env,All).
+
+seal_client(error(E), _, Result) :- true | Result = error(E).
+seal_client(ok(Env,Bindings), Client, Result) :- true |
+    check(Client, Env, 0, [], Checked), finish(Checked, Type),
+    seal_client_result(Type, Bindings, Client, Result).
+
+seal_client_result(error(E), _, _, Result) :- true | Result = error(E).
+seal_client_result(ok(_), Bindings, Client, Result) :- true |
+    link_exports(Bindings, Client, Expr), Result = ok(Expr).
+
+link_exports([], Client, Expr) :- true | Expr = Client.
+link_exports([package(Package,Pattern)|Rest], Client, Expr) :- true |
+    link_exports(Rest, Client, Body), Expr = match(Package,[arm(Pattern,Body)]).

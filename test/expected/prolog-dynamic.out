@@ -1,0 +1,32 @@
+X = _G0, L = [first,a,b,last]
+no more (1 solutions)
+X = first
+X = a
+X = b
+X = last
+no more (4 solutions)
+X = _G0, L = [first,a,last,new]
+no more (1 solutions)
+yes
+no more (1 solutions)
+yes
+no more (1 solutions)
+X = first
+X = a
+X = last
+X = new
+X = persisted
+X = caught
+no more (6 solutions)
+no more (0 solutions)
+X = _G0
+no more (1 solutions)
+X = _G0, L = [3,5]
+no more (1 solutions)
+X = _G1
+no more (1 solutions)
+no more (0 solutions)
+error: dynamic_error
+error: dynamic_error
+X = _G0, L = [3,5]
+no more (1 solutions)

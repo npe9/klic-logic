@@ -1,0 +1,117 @@
+% Lower a ground bootstrap AST to a labelled program.
+% Every expression gets a unique entry label. Subexpressions become labels
+% so emission can generate one entry clause per node. A closure captures
+% its environment and dispatches using the label of its function body.
+:- module kml_lower.
+
+lower(Expr, Program) :- true |
+    node(Expr, 0, _, Entries, []),
+    Program = program(0, Entries).
+
+node(seq(Expr,Body), Label, Next, Out, Tail) :- true |
+    kml_effect:pure_total(Expr, Pure),
+    sequence_node(Pure, Expr, Body, Label, Next, Out, Tail).
+otherwise.
+node(Expr, Label, Next, Out, Tail) :- true |
+    allocate_node(Expr, Label, Next, Out, Tail).
+
+sequence_node(yes, _, Body, Label, Next, Out, Tail) :- true |
+    node(Body, Label, Next, Out, Tail).
+sequence_node(no, Expr, Body, Label, Next, Out, Tail) :- true |
+    allocate_node(seq(Expr,Body), Label, Next, Out, Tail).
+
+allocate_node(Expr, Label, Next, Out, Tail) :- true |
+    First := Label + 1,
+    Out = [entry(Label,Op)|Children],
+    instruction(Expr, First, Next, Op, Children, Tail).
+
+instruction(literal(V), N, Next, Op, Out, Tail) :- true |
+    lower_literal(V, Op), Next = N, Out = Tail.
+instruction(table_op(Operator,Args), N, Next, Op, Out, Tail) :- true |
+    Op = table_operation(Operator,Labels), operands(Args, N, Next, Labels, Out, Tail).
+instruction(text_literal(Bytes), N, Next, Op, Out, Tail) :- true |
+    Op = string_literal(Bytes), Next = N, Out = Tail.
+instruction(string_binary(Operator,A,B), N, Next, Op, Out, Tail) :- true |
+    Op = string_operation(Operator,N,Right),
+    node(A, N, Right, Out, Rest), node(B, Right, Next, Rest, Tail).
+instruction(exact_integer(Text), N, Next, Op, Out, Tail) :- true |
+    Op = exact_literal(Text), Next = N, Out = Tail.
+instruction(exact_binary(Operator,A,B), N, Next, Op, Out, Tail) :- true |
+    Op = exact_operation(Operator,N,Right),
+    node(A, N, Right, Out, Rest), node(B, Right, Next, Rest, Tail).
+instruction(var(Name), N, Next, Op, Out, Tail) :- true |
+    Op = lookup(Name), Next = N, Out = Tail.
+instruction(lambda(Name,Body), N, Next, Op, Out, Tail) :- true |
+    Op = make_closure(Name,N), node(Body, N, Next, Out, Tail).
+instruction(let_rec(Name,Param,Function,Body), N, Next, Op, Out, Tail) :- true |
+    Op = bind_recursive(Name,Param,N,BodyLabel),
+    node(Function, N, BodyLabel, Out, Rest),
+    node(Body, BodyLabel, Next, Rest, Tail).
+instruction(let(Name,Value,Body), N, Next, Op, Out, Tail) :- true |
+    Op = bind_value(Name,N,BodyLabel),
+    node(Value, N, BodyLabel, Out, Rest),
+    node(Body, BodyLabel, Next, Rest, Tail).
+instruction(seq(Expr,Body), N, Next, Op, Out, Tail) :- true |
+    Op = sequence(N,BodyLabel),
+    node(Expr, N, BodyLabel, Out, Rest),
+    node(Body, BodyLabel, Next, Rest, Tail).
+instruction(apply(F,A), N, Next, Op, Out, Tail) :- true |
+    Op = call(N,ArgLabel),
+    node(F, N, ArgLabel, Out, Rest),
+    node(A, ArgLabel, Next, Rest, Tail).
+instruction(ctor(Tag,Exprs), N, Next, Op, Out, Tail) :- true |
+    Op = construct(Tag,Labels),
+    operands(Exprs, N, Next, Labels, Out, Tail).
+instruction(match(Expr,Cases), N, Next, Op, Out, Tail) :- true |
+    Op = branch(N,Arms),
+    node(Expr, N, CaseLabel, Out, Rest),
+    arms(Cases, CaseLabel, Next, Arms, Rest, Tail).
+instruction(ref(Expr), N, Next, Op, Out, Tail) :- true |
+    Op = allocate(N), node(Expr, N, Next, Out, Tail).
+instruction(deref(Expr), N, Next, Op, Out, Tail) :- true |
+    Op = read_ref(N), node(Expr, N, Next, Out, Tail).
+instruction(assign(Ref,Expr), N, Next, Op, Out, Tail) :- true |
+    Op = write_ref(N,ValueLabel),
+    node(Ref, N, ValueLabel, Out, Rest),
+    node(Expr, ValueLabel, Next, Rest, Tail).
+instruction(raise(Expr), N, Next, Op, Out, Tail) :- true |
+    Op = throw_value(N), node(Expr, N, Next, Out, Tail).
+instruction(handle(Expr,Name,Handler), N, Next, Op, Out, Tail) :- true |
+    Op = catch_value(N,Name,HandlerLabel),
+    node(Expr, N, HandlerLabel, Out, Rest),
+    node(Handler, HandlerLabel, Next, Rest, Tail).
+otherwise.
+instruction(Expr, N, Next, Op, Out, Tail) :- true |
+    Op = invalid(invalid_expression(Expr)), Next = N, Out = Tail.
+
+operands([], N, Next, Labels, Out, Tail) :- true |
+    Next = N, Labels = [], Out = Tail.
+operands([E|Es], N, Next, Labels, Out, Tail) :- true |
+    Labels = [N|Rest],
+    node(E, N, More, Out, Children),
+    operands(Es, More, Next, Rest, Children, Tail).
+
+arms([], N, Next, Arms, Out, Tail) :- true |
+    Next = N, Arms = [], Out = Tail.
+arms([arm(Pattern,Body)|Cases], N, Next, Arms, Out, Tail) :- true |
+    lower_pattern(Pattern, Lowered), Arms = [arm(Lowered,N)|Rest],
+    node(Body, N, More, Out, Children),
+    arms(Cases, More, Next, Rest, Children, Tail).
+
+lower_literal(V, Op) :- string(V,_,8) |
+    kml_string:native_bytes(V, Bytes), Op = string_literal(Bytes).
+otherwise.
+lower_literal(V, Op) :- true | Op = constant(V).
+
+lower_pattern(literal(V), Out) :- string(V,_,8) |
+    kml_string:native_bytes(V, Bytes), Out = text_literal(Bytes).
+lower_pattern(ctor(Tag,Fields), Out) :- true |
+    lower_patterns(Fields, Lowered), Out = ctor(Tag,Lowered).
+otherwise.
+lower_pattern(Pattern, Out) :- true | Out = Pattern.
+
+lower_patterns([], Out) :- true | Out = [].
+lower_patterns([P|Ps], Out) :- true |
+    lower_pattern(P, Next), lower_patterns(Ps, Rest), Out = [Next|Rest].
+otherwise.
+lower_patterns(Patterns, Out) :- true | Out = Patterns.

@@ -1,0 +1,67 @@
+:- module main.
+
+main :- true |
+    egg_tables:new([table(link,1,union),table(cost,1,min),
+                    table(score,1,max),table(label,1,old)], State),
+    seed(State, Before, A, B, C, D),
+    egg_tables:transition(union(A,B), Before, Merged),
+    verify(Merged, Before, A, B, C, D).
+
+seed(ok(S0), Before, A, B, C, D) :- true |
+    egg_tables:add_term(a(a), S0, S1, A), egg_tables:add_term(a(b), S1, S2, B),
+    egg_tables:add_term(a(c), S2, S3, C), egg_tables:add_term(a(d), S3, S4, D),
+    egg_tables:add_term(s(f,[a(c)]), S4, S5, FC),
+    egg_tables:add_term(s(f,[a(d)]), S5, S6, FD),
+    egg_tables:set(link, [A], C, S6, R1),
+    % A single key collision forces a value union, e-node congruence,
+    % and a second table collision on the newly equivalent f(c)/f(d).
+    put(link, B, D, R1, R2),
+    put(cost, FC, i(7), R2, R3), put(cost, FD, i(3), R3, R4),
+    put(score, FC, i(7), R4, R5), put(score, FD, i(3), R5, R6),
+    put(label, FC, D, R6, R7), put(label, FD, a(later), R7, R8),
+    finish_seed(R8, Before).
+
+put(P, Key, V, ok(State), Out) :- true | egg_tables:set(P, [Key], V, State, Out).
+finish_seed(ok(State), Out) :- true | Out = State.
+
+verify(ok(State,Delta), Before, A, B, C, D) :- true |
+    egg_tables:lookup(link, [A], State, Left), egg_tables:lookup(link, [B], State, Right),
+    egg_tables:lookup(link, [B], Before, Original),
+    egg_tables:relation(State, cost, Costs), egg_tables:relation(State, score, Scores),
+    egg_tables:relation(State, label, Labels),
+    egg_tables:set(link, [A], i(3), State, Invalid),
+    egg_tables:lookup(link, [], State, BadKey),
+    egg_tables:transition(set(link,[B],C), State, Noop),
+    egg_tables:transition(delete(link,[B]), State, Removed),
+    check_delete(Removed, A, B, C, Deleted),
+    check(Left, Right, Original, C, D, Costs, Scores, Labels, Invalid, BadKey, Delta, Noop, Deleted).
+otherwise.
+verify(_, _, _, _, _, _) :- true | report("FAIL egg-tables").
+
+check_delete(ok(State,delta([],[f(link,[A,C])])), A, B, C, OK) :- true |
+    egg_tables:lookup(link, [B], State, Empty),
+    egg_tables:transition(delete(link,[A]), State, Noop),
+    State = tables(_,Graph,_,_),
+    egraph:same_class(a(c), a(d), Graph, _, Equal),
+    egg_tables:relation(State, cost, Costs),
+    deletion_result(Empty, Noop, Equal, Costs, OK).
+otherwise.
+check_delete(_, _, _, _, OK) :- true | OK = false.
+
+deletion_result(none, ok(_,delta([],[])), true, [f(cost,[_,i(3)])], OK) :- true | OK = true.
+otherwise.
+deletion_result(_, _, _, _, OK) :- true | OK = false.
+
+check(some(C), some(C), some(D), C, D,
+      [f(cost,[Key,i(3)])], [f(score,[Key,i(7)])], [f(label,[Key,C])],
+      error(invalid_value), error(invalid_key),
+      delta([f(cost,[Key,i(3)]),f(label,[Key,C])],
+            [f(cost,[Key,i(7)]),f(cost,[Other,i(3)]),f(label,[Key,D]),
+             f(label,[Other,a(later)]),f(link,[_,D]),f(score,[Other,i(3)])]),
+      ok(_,delta([],[])), true) :- true |
+    report("ok   egg-tables").
+otherwise.
+check(_, _, _, _, _, _, _, _, _, _, _, _, _) :- true | report("FAIL egg-tables").
+
+report(Text) :- true |
+    klicio:klicio([stdout(normal(Out))]), term:text(Text, Out, [nl,fflush(_)]).

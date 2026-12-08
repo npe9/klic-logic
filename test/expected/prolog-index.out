@@ -1,0 +1,24 @@
+X = first
+X = wildcard
+X = third
+no more (3 solutions)
+X = wildcard
+X = nested
+no more (2 solutions)
+Z = a, X = first
+Z = _G2, X = wildcard
+Z = b, X = second
+Z = a, X = third
+Z = f(_G3), X = _G3
+no more (5 solutions)
+Z = b, X = wildcard
+Z = b, X = second
+no more (2 solutions)
+X = first
+X = wildcard
+no more (2 solutions)
+X = first
+X = wildcard
+X = third
+X = added
+no more (4 solutions)

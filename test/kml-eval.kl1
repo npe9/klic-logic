@@ -1,0 +1,34 @@
+:- module main.
+
+main :- true |
+    kml_eval:run(
+        let(make, lambda(x, lambda(y, ctor(pair,[var(x),var(y)]))),
+            let(pair_with_one, apply(var(make), literal(1)),
+                match(apply(var(pair_with_one), literal(2)),
+                      [arm(ctor(pair,[literal(0),wildcard]), literal(wrong)),
+                       arm(ctor(pair,[bind(a),bind(b)]), ctor(result,[var(b),var(a)]))]))),
+        Closure),
+    kml_eval:run(
+        let(cell, ref(literal(0)),
+            handle(seq(assign(var(cell), literal(7)),
+                       seq(raise(literal(stop)), assign(var(cell), literal(9)))),
+                   exception, ctor(caught,[var(exception),deref(var(cell))]))),
+        State),
+    kml_eval:run(
+        apply(raise(literal(first)), raise(literal(second))), LeftToRight),
+    kml_eval:run(
+        let_rec(last, xs,
+                match(var(xs), [arm(ctor(cons,[bind(x),ctor(nil,[])]), var(x)),
+                                arm(ctor(cons,[wildcard,bind(rest)]),
+                                    apply(var(last), var(rest)))]),
+                apply(var(last), ctor(cons,[literal(1),
+                     ctor(cons,[literal(2),ctor(nil,[])])]))), Recursive),
+    check(Closure, State, LeftToRight, Recursive).
+
+check(ok(data(result,[2,1])), ok(data(caught,[stop,7])), exn(first), ok(2)) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("ok   kml-eval", Out, [nl,fflush(_)]).
+otherwise.
+check(_, _, _, _) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("FAIL kml-eval", Out, [nl,fflush(_)]).

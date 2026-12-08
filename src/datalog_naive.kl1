@@ -1,0 +1,51 @@
+:- module datalog_naive.
+
+% Reference joins every literal against the whole previous model on every round.
+closure(Facts, Rules, Model) :- true | insert_all(Facts, [], Seed), loop(Seed, Rules, Model).
+
+loop(Facts, Rules, Model) :- true |
+    derive(Rules, Facts, Added, []),
+    insert_all(Added, Facts, Next),
+    decide(Facts, Next, Rules, Model).
+
+decide(Facts, Next, _, Model) :- compare(Facts, Next, C), C =:= 0 |
+    datalog:sort_facts(Facts, Model).
+otherwise.
+decide(_, Next, Rules, Model) :- true | loop(Next, Rules, Model).
+
+derive([], _, Out, Tail) :- true | Out = Tail.
+derive([rule(H,Body,[],[],_)|Rules], Facts, Out, Tail) :- true |
+    join(Body, Facts, [], H, Out, Rest), derive(Rules, Facts, Rest, Tail).
+
+join([], _, Bindings, H, Out, Tail) :- true |
+    datalog:lit(H, P, Args), subst:resolve_list(Args, Bindings, Tuple),
+    Out = [f(P,Tuple)|Tail].
+join([L|Ls], Facts, Bindings, H, Out, Tail) :- true |
+    datalog:lit(L, P, Args),
+    scan(Facts, P, Args, Ls, Facts, Bindings, H, Out, Tail).
+
+scan([], _, _, _, _, _, _, Out, Tail) :- true | Out = Tail.
+scan([f(P,Tuple)|Rows], P, Args, Ls, Facts, Bindings, H, Out, Tail) :- true |
+    subst:unify_list(Args, Tuple, Bindings, Next),
+    matched(Next, Ls, Facts, H, Out, Rest),
+    scan(Rows, P, Args, Ls, Facts, Bindings, H, Rest, Tail).
+otherwise.
+scan([_|Rows], P, Args, Ls, Facts, Bindings, H, Out, Tail) :- true |
+    scan(Rows, P, Args, Ls, Facts, Bindings, H, Out, Tail).
+
+matched(fail, _, _, _, Out, Tail) :- true | Out = Tail.
+otherwise.
+matched(Bindings, Ls, Facts, H, Out, Tail) :- true |
+    join(Ls, Facts, Bindings, H, Out, Tail).
+
+insert_all([], Facts, Out) :- true | Out = Facts.
+insert_all([F|Fs], Facts, Out) :- true |
+    contains(Facts, F, Found), insert_next(Found, F, Fs, Facts, Out).
+
+insert_next(true, _, Fs, Facts, Out) :- true | insert_all(Fs, Facts, Out).
+insert_next(false, F, Fs, Facts, Out) :- true | insert_all(Fs, [F|Facts], Out).
+
+contains([], _, Found) :- true | Found = false.
+contains([F|_], Query, Found) :- compare(F, Query, C), C =:= 0 | Found = true.
+otherwise.
+contains([_|Fs], Query, Found) :- true | contains(Fs, Query, Found).

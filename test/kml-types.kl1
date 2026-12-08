@@ -1,0 +1,97 @@
+:- module main.
+
+main :- true |
+    Id = lambda(x,var(x)),
+    kml_type:infer(let(id,Id,seq(apply(var(id),literal(4)),
+                                 apply(var(id),literal(true)))), Poly),
+    kml_type:infer(lambda(x,let(k,var(x),seq(apply(var(k),literal(1)),
+                                            apply(var(k),literal(true))))), Captured),
+    kml_type:infer(lambda(x,apply(var(x),var(x))), InfiniteType),
+    kml_type:infer(let(cell,ref(Id),
+                      seq(assign(var(cell),lambda(x,literal(1))),
+                          apply(deref(var(cell)),literal(true)))), Unsound),
+    kml_type:infer(let(cell,ref(Id),
+                      seq(assign(var(cell),lambda(x,literal(1))),
+                          apply(deref(var(cell)),literal(2)))), ValidRef),
+    kml_type:infer(let_rec(f,x,apply(var(f),var(x)),
+                          seq(apply(var(f),literal(1)),apply(var(f),literal(true)))), Rec),
+    kml_type:infer(deref(literal(1)), NotRef),
+    kml_type:infer(var(absent), Missing),
+    exception_types(Exceptions),
+    datatype_types(Datatypes),
+    match_coverage(Coverage),
+    check(Poly, Captured, InfiniteType, Unsound, ValidRef, Rec, NotRef, Missing, Exceptions, Datatypes, Coverage).
+
+exception_types(OK) :- true |
+    Ex = ctor(exception,[literal(stop)]),
+    kml_type:infer(handle(raise(Ex), e, literal(8)), Raised),
+    kml_type:infer(handle(literal(1), e, literal(true)), Mismatch),
+    kml_type:infer(raise(literal(1)), Invalid),
+    kml_type:infer(handle(raise(Ex), e, raise(var(e))), Rethrow),
+    kml_type:infer(ctor(exception,[literal(123)]), BadPayload),
+    check_exceptions(Raised, Mismatch, Invalid, Rethrow, BadPayload, OK).
+
+check_exceptions(ok(a(int)), error(type_mismatch(a(int),a(bool))),
+                 error(type_mismatch(a(int),a(exception))), ok(v(_)),
+                 error(type_mismatch(a(int),a(atom))), OK) :- true | OK = true.
+otherwise.
+check_exceptions(_, _, _, _, _, OK) :- true | OK = false.
+
+datatype_types(OK) :- true |
+    Decl = [datatype(list,1,[constructor(nil,[]),constructor(cons,[v(0),s(list,[v(0)])])]),
+            exception(bad,[a(int)])],
+    Cases = [arm(ctor(cons,[bind(x),wildcard]),var(x)),arm(ctor(nil,[]),literal(0))],
+    kml_type:infer_program(Decl,
+        let(empty,ctor(nil,[]),
+            seq(ctor(cons,[literal(true),var(empty)]),
+                match(ctor(cons,[literal(7),var(empty)]),Cases))), Poly),
+    kml_type:infer_program(Decl, ctor(cons,[literal(true),ctor(nil,[])]), Recursive),
+    kml_type:infer_program(Decl, ctor(cons,[literal(1)]), Arity),
+    kml_type:infer_program(Decl, ctor(missing,[]), Missing),
+    kml_type:infer_program(Decl, match(ctor(nil,[]),
+        [arm(ctor(cons,[bind(x),bind(x)]),var(x))]), Duplicate),
+    kml_type:infer_program(Decl, match(literal(true), Cases), PatternType),
+    kml_type:infer_program([datatype(x,0,[constructor(c,[v(0)])])], literal(0), BadDecl),
+    kml_type:infer_program(Decl, handle(raise(ctor(bad,[literal(3)])), e, literal(0)), Exception),
+    check_datatypes(Poly, Recursive, Arity, Missing, Duplicate, PatternType, BadDecl, Exception, OK).
+
+check_datatypes(ok(a(int)), ok(s(list,[a(bool)])), error(constructor_arity(cons)),
+                error(unknown_constructor(missing)), error(duplicate_pattern_variable(x)),
+                error(type_mismatch(_,_)), error(invalid_constructor_type(c)), ok(a(int)), OK) :-
+    true | OK = true.
+otherwise.
+check_datatypes(_, _, _, _, _, _, _, _, OK) :- true | OK = false.
+
+match_coverage(OK) :- true |
+    Decl = [datatype(list,1,[constructor(nil,[]),
+                             constructor(cons,[v(0),s(list,[v(0)])])])],
+    T = arm(ctor(cons,[literal(true),wildcard]),literal(1)),
+    F = arm(ctor(cons,[literal(false),wildcard]),literal(0)),
+    Nil = arm(ctor(nil,[]),literal(0)),
+    kml_type:infer_program(Decl, lambda(xs,match(var(xs),[T,F,Nil])), Total),
+    kml_type:infer_program(Decl, lambda(xs,match(var(xs),[T,Nil])), NestedGap),
+    kml_type:infer_program(Decl, lambda(xs,match(var(xs),[T,F])), MissingNil),
+    kml_type:infer(lambda(n,match(var(n),[arm(literal(1),literal(true))])), OpenGap),
+    kml_type:infer(lambda(n,match(var(n),[arm(literal(1),literal(true)),
+                                         arm(bind(other),literal(false))])), OpenCovered),
+    match_results(Total, NestedGap, MissingNil, OpenGap, OpenCovered, OK).
+
+match_results(ok(s(arrow,[s(list,[a(bool)]),a(int)])),
+              error(nonexhaustive_match(s(list,[a(bool)]))),
+              error(nonexhaustive_match(s(list,[a(bool)]))),
+              error(nonexhaustive_match(a(int))),
+              ok(s(arrow,[a(int),a(bool)])), OK) :- true | OK = true.
+otherwise.
+match_results(_, _, _, _, _, OK) :- true | OK = false.
+
+check(ok(a(bool)), error(type_mismatch(_,_)), error(type_mismatch(_,_)),
+      error(type_mismatch(_,_)), ok(a(int)), ok(v(_)),
+      error(type_mismatch(a(int),_)), error(unbound(absent)), true, true, true) :- true |
+    report("ok   kml-types").
+otherwise.
+check(A,B,C,D,E,F,G,H,I,J,K) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("FAIL kml-types", Out, [nl,puttq(results(A,B,C,D,E,F,G,H,I,J,K)),nl,fflush(_)]).
+
+report(Text) :- true |
+    klicio:klicio([stdout(normal(Out))]), term:text(Text, Out, [nl,fflush(_)]).

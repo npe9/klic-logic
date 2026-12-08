@@ -1,0 +1,11 @@
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In)),stdout(normal(Out))]),
+    In = [gett(Batch)], compare_cases(Batch, Out, [fflush(_)]).
+
+compare_cases([], Out, Tail) :- true | Out = Tail.
+compare_cases([case(Initial,Rules,Budget)|Rest], Out, Tail) :- true |
+    chr:run(Initial, Rules, Budget, Result, Trace),
+    Out = [puttq(outcome(Result,Trace)),nl|Next],
+    compare_cases(Rest, Next, Tail).

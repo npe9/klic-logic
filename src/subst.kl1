@@ -1,0 +1,123 @@
+% subst.kl1 -- persistent substitutions over term.kl1 terms.
+%
+% KL1 unification is *not* usable for logic-programming search: a failed
+% `=' in a body is a program failure, and bindings are destructive and
+% shared.  So the engines keep Prolog variables as v(N) and the bindings in a
+% persistent binary trie keyed by N (heap-style indexing: key K+1, 1 is the
+% root, children of k are 2k and 2k+1).  Saving a choicepoint is O(1): just
+% keep the old trie.
+%
+%   trie  ::= [] | n(Slot, Left, Right)       Slot ::= none | some(Term)
+
+:- module subst.
+
+lookup(K, chr_env(S,_,_,_), R) :- true | lookup(K, S, R).
+otherwise.
+lookup(K, S, R) :- true | K1 := K + 1, lk(K1, S, R).
+
+lk(_, [], R) :- true | R = none.
+lk(1, n(V,_,_), R) :- true | R = V.
+otherwise.
+lk(K, n(_,L,_), R) :- K > 1, B := K mod 2, B =:= 0 | K1 := K / 2, lk(K1, L, R).
+lk(K, n(_,_,Rt), R) :- K > 1, B := K mod 2, B =:= 1 | K1 := K / 2, lk(K1, Rt, R).
+
+bind(K, V, chr_env(S0,Store,Budget,_), Out) :- true |
+    bind(K, V, S0, S), Out = chr_env(S,Store,Budget,dirty).
+otherwise.
+bind(K, V, S0, S) :- true | K1 := K + 1, bd(K1, V, S0, S).
+
+bd(K, V, [], S) :- true | bd(K, V, n(none,[],[]), S).
+otherwise.
+bd(1, V, n(_,L,R), S) :- true | S = n(some(V),L,R).
+otherwise.
+bd(K, V, n(H,L,R), S) :- K > 1, B := K mod 2, B =:= 0 |
+    K1 := K / 2, S = n(H,L1,R), bd(K1, V, L, L1).
+bd(K, V, n(H,L,R), S) :- K > 1, B := K mod 2, B =:= 1 |
+    K1 := K / 2, S = n(H,L,R1), bd(K1, V, R, R1).
+
+% walk(+Term, +Subst, -Term1): dereference the top of Term only
+walk(v(K), S, T) :- true | lookup(K, S, R), walk2(R, v(K), S, T).
+otherwise.
+walk(X, _, T) :- true | T = X.
+
+walk2(none, V, _, T) :- true | T = V.
+walk2(some(X), _, S, T) :- true | walk(X, S, T).
+
+% resolve(+Term, +Subst, -Term1): apply the substitution everywhere
+resolve(T, S, R) :- true | walk(T, S, W), res2(W, S, R).
+
+res2(s(F,As), S, R) :- true | R = s(F,As1), resolve_list(As, S, As1).
+otherwise.
+res2(X, _, R) :- true | R = X.
+
+resolve_list([], _, L) :- true | L = [].
+resolve_list([A|As], S, L) :- true |
+    L = [A1|L1], resolve(A, S, A1), resolve_list(As, S, L1).
+
+% unify(+A, +B, +S0, -S): S is a trie or the atom `fail'
+unify(A, B, S0, S) :- true | unify_mode(unchecked, A, B, S0, S).
+unify_checked(A, B, S0, S) :- true | unify_mode(checked, A, B, S0, S).
+
+unify_mode(Mode, A, B, S0, S) :- true |
+    walk(A, S0, A1), walk(B, S0, B1), uni(Mode, A1, B1, S0, S).
+
+uni(_, v(K), v(K), S0, S) :- true | S = S0.
+otherwise.
+uni(Mode, v(K), B, S0, S) :- true | bind_mode(Mode, K, B, S0, S).
+otherwise.
+uni(Mode, A, v(K), S0, S) :- true | bind_mode(Mode, K, A, S0, S).
+otherwise.
+uni(_, a(X), a(X), S0, S) :- true | S = S0.
+uni(_, i(X), i(X), S0, S) :- true | S = S0.
+uni(_, fl(X), fl(Y), S0, S) :- X $=:= Y | S = S0.
+uni(_, str(X), str(Y), S0, S) :- compare(X,Y,C), C =:= 0 | S = S0.
+uni(Mode, s(F,As), s(F,Bs), S0, S) :- true |
+    unify_list_mode(Mode, As, Bs, S0, S).
+otherwise.
+uni(_, _, _, _, S) :- true | S = fail.
+
+bind_mode(unchecked, K, T, S0, S) :- true | bind(K, T, S0, S).
+bind_mode(checked, K, T, S0, S) :- true |
+    occurs_in(K, T, S0, [], Found), check_binding(Found, K, T, S0, S).
+
+check_binding(true, _, _, _, S) :- true | S = fail.
+check_binding(false, K, T, S0, S) :- true | bind(K, T, S0, S).
+
+% Follow substitutions, remembering variables on the current path so that
+% checked unification can inspect a term built by earlier unchecked goals.
+occurs_in(K, v(K), _, _, Found) :- true | Found = true.
+otherwise.
+occurs_in(K, v(ID), S, Seen, Found) :- true |
+    lookup(ID, Seen, SeenBefore),
+    occurs_variable(SeenBefore, K, ID, S, Seen, Found).
+occurs_in(K, s(_,Args), S, Seen, Found) :- true |
+    occurs_list(Args, K, S, Seen, Found).
+otherwise.
+occurs_in(_, _, _, _, Found) :- true | Found = false.
+
+occurs_variable(some(_), _, _, _, _, Found) :- true | Found = false.
+occurs_variable(none, K, ID, S, Seen, Found) :- true |
+    lookup(ID, S, Slot), bind(ID, true, Seen, Next),
+    occurs_slot(Slot, K, S, Next, Found).
+
+occurs_slot(none, _, _, _, Found) :- true | Found = false.
+occurs_slot(some(T), K, S, Seen, Found) :- true | occurs_in(K, T, S, Seen, Found).
+
+occurs_list([], _, _, _, Found) :- true | Found = false.
+occurs_list([T|Ts], K, S, Seen, Found) :- true |
+    occurs_in(K, T, S, Seen, Head), occurs_next(Head, Ts, K, S, Seen, Found).
+
+occurs_next(true, _, _, _, _, Found) :- true | Found = true.
+occurs_next(false, Ts, K, S, Seen, Found) :- true | occurs_list(Ts, K, S, Seen, Found).
+
+unify_list(As, Bs, S0, S) :- true | unify_list_mode(unchecked, As, Bs, S0, S).
+
+unify_list_mode(_, [], [], S0, S) :- true | S = S0.
+unify_list_mode(Mode, [A|As], [B|Bs], S0, S) :- true |
+    unify_mode(Mode, A, B, S0, S1), unify_next(S1, Mode, As, Bs, S).
+otherwise.
+unify_list_mode(_, _, _, _, S) :- true | S = fail.
+
+unify_next(fail, _, _, _, S) :- true | S = fail.
+otherwise.
+unify_next(S1, Mode, As, Bs, S) :- true | unify_list_mode(Mode, As, Bs, S1, S).

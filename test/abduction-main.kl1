@@ -1,0 +1,160 @@
+:- module main.
+
+main :- true |
+    Rain = f(rain,[]), Sprinkler = f(sprinkler,[]),
+    Cloud = f(cloud,[]), Wind = f(wind,[]), Wet = f(wet,[]),
+    Open = [Rain,Sprinkler,Cloud,Wind,Rain],
+    Rules = [rule(a(wet),[a(rain)],[],[],0),
+             rule(a(wet),[a(sprinkler)],[],[],0),
+             rule(a(wet),[a(cloud),a(wind)],[],[],0)],
+    Denials = [denial([a(rain)],0)],
+    abduction:solve([], Rules, Open, [], Wet, 16, All),
+    abduction:solve([], Rules, Open, Denials, Wet, 16, Filtered),
+    abduction:solve([], Rules, Open, [], Wet, 0, Limit),
+    abduction:solve([Wet], Rules, Open, [], Wet, 1, Empty),
+    abduction:solve([Rain], Rules, Open, Denials, Wet, 1, Inconsistent),
+    abduction:solve([], Rules, [Wet], [], Wet, 1, Closed),
+    generated_cases(0, Rules, Open, Wet, GeneratedOK),
+    recursive_case(RecursiveOK), datalog:head_ok(GeneratedOK, RecursiveOK, CasesOK),
+    verify(All, Filtered, Limit, Empty, Inconsistent, Closed, Rules, Open, Wet, CasesOK).
+
+verify(complete([explanation([f(rain,[])],_), explanation([f(sprinkler,[])],_),
+                 explanation([f(cloud,[]),f(wind,[])],_)]),
+       complete([explanation([f(sprinkler,[])],Trace), Two]),
+       incomplete([]), complete([explanation([],[])]), complete([]),
+       error(abducible_defined_by_rule), Rules, Open, Wet, true) :- true |
+    abduction:check([], Rules, Open, [denial([a(rain)],0)], Wet, Two, Valid),
+    abduction:check([], Rules, Open, [], Wet,
+                    explanation([f(cloud,[]),f(sprinkler,[])],Trace), Nonminimal),
+    abduction:check([], Rules, Open, [], Wet,
+                    explanation([f(sprinkler,[])],[]), Corrupt),
+    report(Valid, Nonminimal, Corrupt).
+otherwise.
+verify(_, _, _, _, _, _, _, _, _, _) :- true | report(error, error, error).
+
+report(accept, reject(nonminimal), reject(query_missing)) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("ok   abduction", Out, [nl,fflush(_)]).
+otherwise.
+report(_, _, _) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("FAIL abduction", Out, [nl,fflush(_)]).
+
+% Eight programs formed by selecting subsets of the three rules, each
+% checked with and without a denial. The oracle enumerates all 16 masks
+% and evaluates a Boolean formula directly, independently of Datalog.
+generated_cases(16, _, _, _, OK) :- true | OK = true.
+generated_cases(Case, Library, Open, Wet, OK) :- Case < 16 |
+    Mask := Case mod 8, Deny := Case / 8,
+    select_rules(Mask, Library, Rules), case_denials(Deny, Denials),
+    abduction:solve([], Rules, Open, Denials, Wet, 16, Actual),
+    oracle(0, Mask, Deny, Expected),
+    compare_sets(Actual, Expected, Equal),
+    abduction_goal:solve([], Rules, Open, Denials, Wet, 16, Directed),
+    compare_sets(Directed, Expected, GoalEqual),
+    datalog:head_ok(Equal, GoalEqual, Both),
+    continue_cases(Both, Case, Library, Open, Wet, OK).
+
+select_rules(_, [], Out) :- true | Out = [].
+select_rules(Mask, [R|Rs], Out) :- true |
+    Bit := Mask mod 2, More := Mask / 2,
+    select_rule(Bit, R, Out, Tail), select_rules(More, Rs, Tail).
+
+select_rule(0, _, Out, Tail) :- true | Out = Tail.
+select_rule(1, R, Out, Tail) :- true | Out = [R|Tail].
+
+case_denials(0, Denials) :- true | Denials = [].
+case_denials(1, Denials) :- true | Denials = [denial([a(rain)],0)].
+
+oracle(16, _, _, Sets) :- true | Sets = [].
+oracle(N, Program, Deny, Sets) :- N < 16 |
+    truth(N, Program, Deny, Valid), minimal(Valid, 1, N, Program, Deny, Keep),
+    collect(Keep, N, Sets, Tail), Next := N + 1, oracle(Next, Program, Deny, Tail).
+
+% Candidate bits, in the same order as the oracle's fixed fact list:
+% rain=1, sprinkler=2, cloud=4, wind=8. Rule bits use source order.
+truth(N, _, 1, Valid) :- R := N mod 2, R =:= 1 | Valid = false.
+otherwise.
+truth(N, Program, _, Valid) :- R := N mod 2, P := Program mod 2, R * P =:= 1 |
+    Valid = true.
+truth(N, Program, _, Valid) :- S := (N / 2) mod 2, P := (Program / 2) mod 2,
+                               S * P =:= 1 |
+    Valid = true.
+truth(N, Program, _, Valid) :- N >= 12, Program >= 4 | Valid = true.
+otherwise.
+truth(_, _, _, Valid) :- true | Valid = false.
+
+minimal(false, _, _, _, _, Keep) :- true | Keep = false.
+minimal(true, 16, _, _, _, Keep) :- true | Keep = true.
+minimal(true, Bit, N, Program, Deny, Keep) :- Bit < 16, Set := (N / Bit) mod 2, Set =:= 0 |
+    Next := Bit * 2, minimal(true, Next, N, Program, Deny, Keep).
+minimal(true, Bit, N, Program, Deny, Keep) :- Bit < 16, Set := (N / Bit) mod 2, Set =:= 1 |
+    Smaller := N - Bit, truth(Smaller, Program, Deny, Passes),
+    check_smaller(Passes, Bit, N, Program, Deny, Keep).
+
+check_smaller(true, _, _, _, _, Keep) :- true | Keep = false.
+check_smaller(false, Bit, N, Program, Deny, Keep) :- true |
+    Next := Bit * 2, minimal(true, Next, N, Program, Deny, Keep).
+
+collect(true, N, Out, Tail) :- true | Out = [N|Tail].
+collect(false, _, Out, Tail) :- true | Out = Tail.
+
+compare_sets(complete(Explanations), Expected, Equal) :- true |
+    masks(Explanations, Actual), remove_expected(Expected, Actual, Equal).
+otherwise.
+compare_sets(_, _, Equal) :- true | Equal = false.
+
+masks([], Out) :- true | Out = [].
+masks([explanation(Assumptions,_)|More], Out) :- true |
+    mask(Assumptions, 0, N), Out = [N|Rest], masks(More, Rest).
+
+mask([], Acc, Out) :- true | Out = Acc.
+mask([f(P,[])|Facts], Acc, Out) :- true |
+    fact_bit(P, Bit), Next := Acc + Bit, mask(Facts, Next, Out).
+
+fact_bit(rain, N) :- true | N = 1.
+fact_bit(sprinkler, N) :- true | N = 2.
+fact_bit(cloud, N) :- true | N = 4.
+fact_bit(wind, N) :- true | N = 8.
+
+remove_expected([], [], Equal) :- true | Equal = true.
+remove_expected([N|Ns], Actual, Equal) :- true |
+    remove_mask(N, Actual, Removal), compare_rest(Removal, Ns, Equal).
+otherwise.
+remove_expected(_, _, Equal) :- true | Equal = false.
+
+remove_mask(_, [], Removal) :- true | Removal = absent.
+remove_mask(N, [N|Ns], Removal) :- true | Removal = rest(Ns).
+otherwise.
+remove_mask(N, [M|Ms], Removal) :- true |
+    remove_mask(N, Ms, R), keep_mask(R, M, Removal).
+
+keep_mask(absent, _, Removal) :- true | Removal = absent.
+keep_mask(rest(Ns), M, Removal) :- true | Removal = rest([M|Ns]).
+
+compare_rest(absent, _, Equal) :- true | Equal = false.
+compare_rest(rest(Rest), Ns, Equal) :- true | remove_expected(Ns, Rest, Equal).
+
+continue_cases(false, _, _, _, _, OK) :- true | OK = false.
+continue_cases(true, Case, Library, Open, Wet, OK) :- true |
+    Next := Case + 1, generated_cases(Next, Library, Open, Wet, OK).
+
+recursive_case(OK) :- true |
+    Open = [f(edge,[a(a),a(b)]),f(edge,[a(b),a(c)]),
+            f(edge,[a(a),a(c)]),f(edge,[a(b),a(a)]),f(edge,[a(other),a(leaf)])],
+    Rules = [rule(s(path,[v(0),v(1)]),[s(edge,[v(0),v(1)])],[],[],2),
+             rule(s(path,[v(0),v(2)]),[s(path,[v(0),v(1)]),s(edge,[v(1),v(2)])],[],[],3)],
+    Query = f(path,[a(a),a(c)]),
+    abduction:solve([], Rules, Open, [], Query, 32, Expected),
+    abduction_goal:solve([], Rules, Open, [], Query, 2, Actual),
+    abduction_goal:solve([], Rules, Open, [], Query, 1, Limit),
+    check_recursive(Expected, Actual, Limit, OK).
+
+check_recursive(complete(Answers), complete(Answers), incomplete([First]), OK) :- true |
+    prefix_answer(Answers, First, OK).
+otherwise.
+check_recursive(_, _, _, OK) :- true | OK = false.
+
+prefix_answer([First,_], First, OK) :- true | OK = true.
+otherwise.
+prefix_answer(_, _, OK) :- true | OK = false.

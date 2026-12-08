@@ -1,0 +1,91 @@
+% Emit source-order Prolog clauses. The compiled fragment has fixed
+% conjunctions of calls with a known callable shape. Control, mutation
+% and metacalls stay as source clauses interpreted by the same engine.
+:- module prolog_emit.
+
+emit(Clauses, Out, Tail) :- true |
+    term:text(":- module prolog_static.\n\ndatabase(DB) :- true | prolog:preload([", Out, A),
+    declarations(Clauses, 0, A, B), term:text("],[],DB).\n\n", B, C),
+    matchers(Clauses, 0, C, Tail).
+
+declarations([], _, Out, Tail) :- true | Out = Tail.
+declarations([C|Cs], ID, Out, Tail) :- true |
+    classify(C, Code), declaration(Code, C, ID, Out, Rest),
+    Next := ID + 1, declaration_tail(Cs, Next, Rest, Tail).
+
+declaration_tail([], _, Out, Tail) :- true | Out = Tail.
+declaration_tail([C|Cs], ID, Out, Tail) :- true |
+    Out = [putc(44)|Rest], declarations([C|Cs], ID, Rest, Tail).
+
+declaration(fallback, C, _, Out, Tail) :- true | Out = [puttq(C)|Tail].
+declaration(compiled(_), C, ID, Out, Tail) :- true |
+    term:text("compiled(predicate#(prolog_static:m", Out, A),
+    term:int(ID, A, B), term:text("/7),", B, C0),
+    C0 = [puttq(C),putc(41)|Tail].
+
+matchers([], _, Out, Tail) :- true | Out = Tail.
+matchers([C|Cs], ID, Out, Tail) :- true |
+    classify(C, Code), matcher(Code, C, ID, Out, Rest),
+    Next := ID + 1, matchers(Cs, Next, Rest, Tail).
+
+matcher(fallback, _, _, Out, Tail) :- true | Out = Tail.
+matcher(compiled(Goals), cl(NV,H,_), ID, Out, Tail) :- true |
+    prolog:head_args(H, Args),
+    term:text("m", Out, A), term:int(ID, A, B),
+    term:text("(Args,S,N,Mode,Bound,Body,Next) :- true |\n    ", B, C),
+    variables(0, NV, C, D),
+    term:text("Next := N + ", D, E), term:int(NV, E, F),
+    term:text(",\n    subst:unify_list_mode(Mode,Args,", F, G),
+    emit_list(Args, G, I),
+    term:text(",S,Bound),\n    Body = compiled_body(", I, J),
+    emit_list(Goals, J, K), term:text(").\n", K, Tail).
+
+variables(I, NV, Out, Tail) :- I >= NV | Out = Tail.
+variables(I, NV, Out, Tail) :- I < NV |
+    variable_name(I, Out, A), term:text(" := N + ", A, B),
+    term:int(I, B, C), term:text(",\n    ", C, D),
+    Next := I + 1, variables(Next, NV, D, Tail).
+
+variable_name(ID, Out, Tail) :- true |
+    term:text("V", Out, A), term:int(ID, A, Tail).
+
+emit_value(v(ID), Out, Tail) :- true |
+    term:text("v(", Out, A), variable_name(ID, A, B), B = [putc(41)|Tail].
+emit_value(s(F,Args), Out, Tail) :- true |
+    term:text("s(", Out, A), A = [puttq(F),putc(44)|B],
+    emit_list(Args, B, C), C = [putc(41)|Tail].
+otherwise.
+emit_value(V, Out, Tail) :- true | Out = [puttq(V)|Tail].
+
+emit_list(Args, Out, Tail) :- true |
+    Out = [putc(91)|A], emit_args(Args, A, B), B = [putc(93)|Tail].
+
+emit_args([], Out, Tail) :- true | Out = Tail.
+emit_args([V], Out, Tail) :- true | emit_value(V, Out, Tail).
+emit_args([V,W|Rest], Out, Tail) :- true |
+    emit_value(V, Out, Next), Next = [putc(44)|More], emit_args([W|Rest], More, Tail).
+
+classify(cl(_,_,Body), Code) :- true |
+    flatten(Body, Goals, [], Valid), code_for(Valid, Goals, Code).
+
+code_for(true, Goals, Code) :- true | Code = compiled(Goals).
+code_for(false, _, Code) :- true | Code = fallback.
+
+flatten(a(true), Goals, Tail, Valid) :- true | Goals = Tail, Valid = true.
+flatten(s(',',[A,B]), Goals, Tail, Valid) :- true |
+    flatten(A, Goals, Mid, Left), flatten(B, Mid, Tail, Right),
+    both_flat(Left, Right, Valid).
+otherwise.
+flatten(Goal, Goals, Tail, Valid) :- true |
+    prolog:callable_key(Goal, Key), static_call(Key, Valid), Goals = [Goal|Tail].
+
+static_call(invalid, Valid) :- true | Valid = false.
+static_call(key(P,A), Valid) :- true |
+    prolog_table:reserved(P, A, Procedural), static_key(Procedural, Valid).
+
+static_key(false, Valid) :- true | Valid = true.
+static_key(true, Valid) :- true | Valid = false.
+
+both_flat(true, true, Valid) :- true | Valid = true.
+otherwise.
+both_flat(_, _, Valid) :- true | Valid = false.

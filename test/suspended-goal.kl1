@@ -1,0 +1,4 @@
+:- module main.
+
+main :- true | await(_).
+await(Value) :- integer(Value) | true.

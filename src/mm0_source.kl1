@@ -1,0 +1,235 @@
+% Tokenize the MM0 declaration language. Quoted formula/notation bytes
+% are retained for elaboration under the notation table at their position.
+:- module mm0_source.
+
+read(Bytes, Out) :- true | scan(Bytes, 0, [], [], Out).
+
+scan([], _, [], Statements, Out) :- true |
+    mm0_binary:reverse(Statements, [], Ordered), Out = ok(Ordered).
+scan([], At, [_|_], _, Out) :- true | Out = error(at(At,missing_semicolon)).
+scan([C|Rest], At, Tokens, Statements, Out) :- C =:= 32 |
+    advance(Rest, At, Tokens, Statements, Out).
+scan([C|Rest], At, Tokens, Statements, Out) :- C >= 9, C =< 13 |
+    advance(Rest, At, Tokens, Statements, Out).
+scan([45,45|Rest], At, Tokens, Statements, Out) :- true |
+    Next := At + 2, comment(Rest, Next, Tokens, Statements, Out).
+scan([36|Rest], At, Tokens, Statements, Out) :- true |
+    Next := At + 1, quoted(Rest, Next, At, [], Tokens, Statements, Out).
+scan([59|Rest], At, Tokens, Statements, Out) :- true |
+    mm0_binary:reverse(Tokens, [], Ordered), statement(Ordered, At, Parsed),
+    next_statement(Parsed, Rest, At, Statements, Out).
+otherwise.
+scan([C|Rest], At, Tokens, Statements, Out) :- true |
+    classify(C, Kind), token(Kind, C, Rest, At, Tokens, Statements, Out).
+
+advance(Rest, At, Tokens, Statements, Out) :- true |
+    Next := At + 1, scan(Rest, Next, Tokens, Statements, Out).
+
+comment([], At, Tokens, Statements, Out) :- true | scan([], At, Tokens, Statements, Out).
+comment([10|Rest], At, Tokens, Statements, Out) :- true |
+    advance(Rest, At, Tokens, Statements, Out).
+otherwise.
+comment([_|Rest], At, Tokens, Statements, Out) :- true |
+    Next := At + 1, comment(Rest, Next, Tokens, Statements, Out).
+
+quoted([], _, Start, _, _, _, Out) :- true | Out = error(at(Start,unterminated_math)).
+quoted([36|Rest], At, Start, Rev, Tokens, Statements, Out) :- true |
+    mm0_binary:reverse(Rev, [], Formula),
+    advance(Rest, At, [token(Start,math(Formula))|Tokens], Statements, Out).
+otherwise.
+quoted([C|Rest], At, Start, Rev, Tokens, Statements, Out) :- true |
+    Next := At + 1, quoted(Rest, Next, Start, [C|Rev], Tokens, Statements, Out).
+
+classify(C, Kind) :- C >= 65, C =< 90 | Kind = word.
+classify(C, Kind) :- C >= 97, C =< 122 | Kind = word.
+classify(C, Kind) :- C >= 48, C =< 57 | Kind = word.
+classify(95, Kind) :- true | Kind = word.
+classify(40, Kind) :- true | Kind = punct.
+classify(41, Kind) :- true | Kind = punct.
+classify(44, Kind) :- true | Kind = punct.
+classify(46, Kind) :- true | Kind = punct.
+classify(58, Kind) :- true | Kind = punct.
+classify(61, Kind) :- true | Kind = punct.
+classify(62, Kind) :- true | Kind = punct.
+classify(123, Kind) :- true | Kind = punct.
+classify(125, Kind) :- true | Kind = punct.
+otherwise.
+classify(_, Kind) :- true | Kind = invalid.
+
+token(invalid, C, _, At, _, _, Out) :- true | Out = error(at(At,unexpected_byte(C))).
+token(punct, C, Rest, At, Tokens, Statements, Out) :- true |
+    advance(Rest, At, [token(At,punct(C))|Tokens], Statements, Out).
+token(word, C, Rest, At, Tokens, Statements, Out) :- true |
+    Next := At + 1, word(Rest, Next, [C], Read),
+    append_word(Read, At, Tokens, Statements, Out).
+
+word([], At, Rev, Out) :- true | Out = word(Rev,At,[]).
+word([C|Rest], At, Rev, Out) :- true |
+    classify(C, Kind), word_byte(Kind, C, Rest, At, Rev, Out).
+
+word_byte(word, C, Rest, At, Rev, Out) :- true |
+    Next := At + 1, word(Rest, Next, [C|Rev], Out).
+otherwise.
+word_byte(_, C, Rest, At, Rev, Out) :- true | Out = word(Rev,At,[C|Rest]).
+
+append_word(word(Rev,At,Rest), Start, Tokens, Statements, Out) :- true |
+    mm0_binary:reverse(Rev, [], Word), scan(Rest, At, [token(Start,word(Word))|Tokens], Statements, Out).
+
+statement([], At, Out) :- true | Out = error(at(At,empty_statement)).
+statement([token(At,word(W))|Rest], _, Out) :- true |
+    declaration_word(W, Kind), statement_kind(Kind, W, At, Rest, [], Out).
+otherwise.
+statement([token(At,_)|_], _, Out) :- true | Out = error(at(At,expected_declaration)).
+
+declaration_word([115,111,114,116], Kind) :- true | Kind = sort.
+declaration_word([116,101,114,109], Kind) :- true | Kind = term.
+declaration_word([100,101,102], Kind) :- true | Kind = def.
+declaration_word([97,120,105,111,109], Kind) :- true | Kind = axiom.
+declaration_word([116,104,101,111,114,101,109], Kind) :- true | Kind = theorem.
+declaration_word([115,116,114,105,99,116], Kind) :- true | Kind = modifier(strict).
+declaration_word([112,117,114,101], Kind) :- true | Kind = modifier(pure).
+declaration_word([102,114,101,101], Kind) :- true | Kind = modifier(free).
+declaration_word([112,114,111,118,97,98,108,101], Kind) :- true | Kind = modifier(provable).
+declaration_word([100,101,108,105,109,105,116,101,114], Kind) :- true | Kind = notation(delimiter).
+declaration_word([112,114,101,102,105,120], Kind) :- true | Kind = notation(prefix).
+declaration_word([105,110,102,105,120,108], Kind) :- true | Kind = notation(infixl).
+declaration_word([105,110,102,105,120,114], Kind) :- true | Kind = notation(infixr).
+declaration_word([110,111,116,97,116,105,111,110], Kind) :- true | Kind = notation(notation).
+otherwise.
+declaration_word(_, Kind) :- true | Kind = unknown.
+
+statement_kind(unknown, W, At, _, _, Out) :- true | Out = error(at(At,unknown_declaration(W))).
+statement_kind(modifier(M), _, At, [token(_,word(W))|Rest], Modifiers, Out) :- true |
+    declaration_word(W, Kind), statement_kind(Kind, W, At, Rest, [M|Modifiers], Out).
+statement_kind(sort, _, At, [token(_,word(Name))], Modifiers, Out) :- true |
+    Out = ok(located(At,sort(Name,Modifiers))).
+statement_kind(notation(K), _, At, Rest, [], Out) :- true | Out = ok(located(At,notation(K,Rest))).
+statement_kind(K, _, At, [token(_,word(Name))|Rest], [], Out) :- true |
+    named_kind(K, Name, At, Rest, Out).
+otherwise.
+statement_kind(_, _, At, _, _, Out) :- true | Out = error(at(At,invalid_declaration_header)).
+
+named_kind(term, N, At, Rest, Out) :- true | Out = ok(located(At,binder_decl(term,N,Rest))).
+named_kind(def, N, At, Rest, Out) :- true | Out = ok(located(At,binder_decl(def,N,Rest))).
+named_kind(axiom, N, At, Rest, Out) :- true | Out = ok(located(At,binder_decl(axiom,N,Rest))).
+named_kind(theorem, N, At, Rest, Out) :- true | Out = ok(located(At,binder_decl(theorem,N,Rest))).
+otherwise.
+named_kind(_, _, At, _, Out) :- true | Out = error(at(At,invalid_declaration_header)).
+
+next_statement(error(E), _, _, _, Out) :- true | Out = error(E).
+next_statement(ok(Statement), Rest, At, Statements, Out) :- true |
+    advance(Rest, At, [], [Statement|Statements], Out).
+
+% Parse the declaration signatures used by Lean0. Formula bytes and
+% notation directives are kept in source order for later elaboration.
+headers(Bytes, Out) :- true |
+    read(Bytes, Parsed), read_headers(Parsed, Out).
+
+read_headers(error(E), Out) :- true | Out = error(E).
+read_headers(ok(Statements), Out) :- true | headers_loop(Statements, [], 0, Out).
+
+headers_loop([], _, _, Out) :- true | Out = ok([]).
+headers_loop([located(At,sort(Name,Modifiers))|Rest], Sorts, N, Out) :- true |
+    sort_id(Name, Sorts, Present), sort_flags(Modifiers, [], 0, Flags),
+    add_sort_header(Present, Flags, Name, At, Rest, Sorts, N, Out).
+headers_loop([located(At,notation(K,Tokens))|Rest], Sorts, N, Out) :- true |
+    headers_loop(Rest, Sorts, N, Tail), mm0_binary:prepend(Tail, located(At,notation(K,Tokens)), Out).
+headers_loop([located(At,binder_decl(K,Name,Tokens))|Rest], Sorts, N, Out) :- true |
+    binders(Tokens, [], [], Sorts, Parsed),
+    declaration_tail(Parsed, K, Sorts, Header),
+    prepend_header(Header, At, Name, Rest, Sorts, N, Out).
+
+add_sort_header(some(_), _, Name, At, _, _, _, Out) :- true | Out = error(at(At,duplicate_sort(Name))).
+add_sort_header(none, error(E), _, At, _, _, _, Out) :- true | Out = error(at(At,E)).
+add_sort_header(none, ok(Flags), Name, At, Rest, Sorts, N, Out) :- N < 128 |
+    Next := N + 1,
+    headers_loop(Rest, [sort_id(Name,N)|Sorts], Next, Tail),
+    mm0_binary:prepend(Tail, located(At,sort_header(Name,Flags)), Out).
+otherwise.
+add_sort_header(_, _, _, At, _, _, _, Out) :- true | Out = error(at(At,too_many_sorts)).
+
+sort_flags([], _, Flags, Out) :- true | Out = ok(Flags).
+sort_flags([M|Ms], Seen, Flags, Out) :- true |
+    mm0_replay:member(M, Seen, Present), flag(Present, M, Ms, Seen, Flags, Out).
+
+flag(true, M, _, _, _, Out) :- true | Out = error(duplicate_sort_modifier(M)).
+flag(false, M, Ms, Seen, Flags, Out) :- true |
+    modifier_value(M, Bit), Next := Flags + Bit,
+    sort_flags(Ms, [M|Seen], Next, Out).
+
+modifier_value(pure, V) :- true | V = 1.
+modifier_value(strict, V) :- true | V = 2.
+modifier_value(provable, V) :- true | V = 4.
+modifier_value(free, V) :- true | V = 8.
+
+sort_id(_, [], Out) :- true | Out = none.
+sort_id(Name, [sort_id(Name,Id)|_], Out) :- true | Out = some(Id).
+otherwise.
+sort_id(Name, [_|Rest], Out) :- true | sort_id(Name, Rest, Out).
+
+binders([token(_,punct(40))|Rest], Seen, Rev, Sorts, Out) :- true |
+    binder_group(Rest, [], Parsed), binder_sort(Parsed, Seen, Rev, Sorts, Out).
+binders([token(_,punct(58))|Rest], _, Rev, _, Out) :- true |
+    mm0_binary:reverse(Rev, [], Args), Out = ok(Args,Rest).
+otherwise.
+binders(_, _, _, _, Out) :- true | Out = error(expected_binder_or_colon).
+
+binder_group([token(_,word(Name))|Rest], Rev, Out) :- true |
+    binder_group(Rest, [Name|Rev], Out).
+binder_group([token(_,punct(58)),token(_,word(Sort)),token(_,punct(41))|Rest], [N|Ns], Out) :- true |
+    mm0_binary:reverse([N|Ns], [], Names), Out = ok(Names,Sort,Rest).
+otherwise.
+binder_group(_, _, Out) :- true | Out = error(invalid_binder_group).
+
+binder_sort(error(E), _, _, _, Out) :- true | Out = error(E).
+binder_sort(ok(Names,Sort,Rest), Seen, Rev, Sorts, Out) :- true |
+    sort_id(Sort, Sorts, Id), binder_names(Id, Names, Sort, Rest, Seen, Rev, Sorts, Out).
+
+binder_names(none, _, Sort, _, _, _, _, Out) :- true | Out = error(unknown_sort(Sort)).
+binder_names(some(_), [], _, Rest, Seen, Rev, Sorts, Out) :- true |
+    binders(Rest, Seen, Rev, Sorts, Out).
+binder_names(some(Id), [Name|Names], Sort, Rest, Seen, Rev, Sorts, Out) :- true |
+    mm0_replay:member(Name, Seen, Duplicate),
+    binder_next(Duplicate, Name, Names, Sort, Id, Rest, Seen, Rev, Sorts, Out).
+
+binder_next(true, Name, _, _, _, _, _, _, _, Out) :- true | Out = error(duplicate_binder(Name)).
+binder_next(false, Name, Names, Sort, Id, Rest, Seen, Rev, Sorts, Out) :- true |
+    binder_names(some(Id), Names, Sort, Rest, [Name|Seen], [arg(Name,Id)|Rev], Sorts, Out).
+
+declaration_tail(error(E), _, _, Out) :- true | Out = error(E).
+declaration_tail(ok(Args,[token(_,word(Sort))|Rest]), term, Sorts, Out) :- true |
+    sort_id(Sort, Sorts, Id), term_arrow(Id, Sort, Rest, Args, Sorts, Out).
+declaration_tail(ok(Args,[token(_,word(Sort)),token(_,punct(61)),token(_,math(Body))]), def, Sorts, Out) :- true |
+    sort_id(Sort, Sorts, Id), definition_header(Id, Sort, Args, Body, Out).
+declaration_tail(ok(Args,Tokens), axiom, _, Out) :- true |
+    formulas(Tokens, [], Parsed), rule_header(Parsed, axiom, Args, Out).
+declaration_tail(ok(Args,Tokens), theorem, _, Out) :- true |
+    formulas(Tokens, [], Parsed), rule_header(Parsed, theorem, Args, Out).
+otherwise.
+declaration_tail(_, _, _, Out) :- true | Out = error(invalid_signature).
+
+term_arrow(none, Sort, _, _, _, Out) :- true | Out = error(unknown_sort(Sort)).
+term_arrow(some(Id), _, [], Args, _, Out) :- true | Out = ok(term(Args,Id)).
+term_arrow(some(Id), _, [token(_,punct(62)),token(_,word(Sort))|Rest], Args, Sorts, Out) :- true |
+    sort_id(Sort, Sorts, Next), mm0_replay:append(Args, [arg(anonymous,Id)], More),
+    term_arrow(Next, Sort, Rest, More, Sorts, Out).
+otherwise.
+term_arrow(_, _, _, _, _, Out) :- true | Out = error(invalid_term_signature).
+
+definition_header(none, Sort, _, _, Out) :- true | Out = error(unknown_sort(Sort)).
+definition_header(some(Id), _, Args, Body, Out) :- true | Out = ok(definition(Args,Id,Body)).
+
+formulas([token(_,math(Conclusion))], Rev, Out) :- true |
+    mm0_binary:reverse(Rev, [], Hyps), Out = ok(Hyps,Conclusion).
+formulas([token(_,math(Hyp)),token(_,punct(62))|Rest], Rev, Out) :- true |
+    formulas(Rest, [Hyp|Rev], Out).
+otherwise.
+formulas(_, _, Out) :- true | Out = error(invalid_rule_signature).
+
+rule_header(error(E), _, _, Out) :- true | Out = error(E).
+rule_header(ok(Hyps,Conclusion), K, Args, Out) :- true |
+    Out = ok(rule(K,Args,Hyps,Conclusion)).
+
+prepend_header(error(E), At, Name, _, _, _, Out) :- true | Out = error(at(At,declaration(Name,E))).
+prepend_header(ok(Header), At, Name, Rest, Sorts, N, Out) :- true |
+    headers_loop(Rest, Sorts, N, Tail), mm0_binary:prepend(Tail, located(At,header(Name,Header)), Out).

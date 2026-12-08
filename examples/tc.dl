@@ -1,0 +1,14 @@
+edge(a,b). edge(b,c). edge(c,d). edge(d,b). edge(x,y).
+
+path(X,Y) :- edge(X,Y).
+path(X,Y) :- path(X,Z), edge(Z,Y).
+
+node(X) :- edge(X,_).
+node(Y) :- edge(_,Y).
+% stratified negation: nodes that cannot reach d
+cannot(X) :- node(X), \+ path(X,d).
+same_scc(X,Y) :- path(X,Y), path(Y,X), X \= Y.
+
+?- path(a,X).
+?- cannot(X).
+?- same_scc(X,Y).

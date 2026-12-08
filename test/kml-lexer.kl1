@@ -1,0 +1,23 @@
+:- module main.
+
+main :- true |
+    kml_lex:tokenize("fun x' -> (* (*x*) *) x' := 012; \"a\\n\"", Good),
+    kml_lex:tokenize("  (*a", Comment),
+    kml_lex:tokenize(" \"abc\\z\"", Escape),
+    kml_lex:tokenize("\"tail", Unclosed),
+    kml_lex:tokenize(" @", Invalid),
+    check(Good, Comment, Escape, Unclosed, Invalid).
+
+check(ok([token(0,id([102,117,110])),token(4,id([120,39])),token(7,arrow),
+          token(22,id([120,39])),token(25,assign),token(28,integer([48,49,50])),
+          token(31,symbol(59)),token(33,string([97,10])),token(38,eof)]),
+      error(lex(2,unclosed_comment)), error(lex(5,bad_escape(122))),
+      error(lex(0,unclosed_string)), error(lex(1,invalid_byte(64)))) :- true |
+    report("ok   kml-lexer").
+otherwise.
+check(A,B,C,D,E) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("FAIL kml-lexer", Out, [nl,puttq(result(A,B,C,D,E)),nl,fflush(_)]).
+
+report(Text) :- true |
+    klicio:klicio([stdout(normal(Out))]), term:text(Text, Out, [nl,fflush(_)]).

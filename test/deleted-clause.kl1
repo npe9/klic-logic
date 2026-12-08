@@ -1,0 +1,5 @@
+:- module main.
+
+main :- true | pick(0).
+pick(_) :- true | true.
+pick(0) :- true | true.

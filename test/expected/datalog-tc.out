@@ -1,0 +1,17 @@
+?- path(a,_G0)
+   X = b
+   X = c
+   X = d
+   3 answer(s)
+?- cannot(_G0)
+   X = x
+   X = y
+   2 answer(s)
+?- same_scc(_G0,_G1)
+   X = b, Y = c
+   X = b, Y = d
+   X = c, Y = b
+   X = c, Y = d
+   X = d, Y = b
+   X = d, Y = c
+   6 answer(s)

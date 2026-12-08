@@ -1,0 +1,2 @@
+derive([fact(p,[a])],
+ [rule(literal(q,[var(x)]),[literal(p,[var(x)])],[literal(q,[var(x),value(a)])])],5).

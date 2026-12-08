@@ -1,0 +1,171 @@
+% Compile the prototype's rewrite(LHS,RHS) fragment to indexed relational
+% joins. One egg_node row represents each distinct canonical constructor
+% application; an egg_class row supplies a match for a bare LHS variable.
+:- module egg_rewrite.
+
+% Result is saturated(State), limit(State), or error(Reason). Rounds use a
+% frozen view for matching and finish applying the batch before rebuilding.
+run(Rules, Limit, State, Result) :- true |
+    run_counted(Rules, Limit, State, Result, _).
+
+% Remaining is measured across the actual frozen-view rounds performed.
+run_counted(Rules, Limit, State, Result, Remaining) :- integer(Limit), Limit >= 0 |
+    compile_all(Rules, Compiled),
+    begin(Compiled, Limit, State, Result, Remaining).
+otherwise.
+run_counted(_, _, _, Result, Remaining) :- true |
+    Result = error(invalid_round_limit), Remaining = 0.
+
+compile_all([], Result) :- true | Result = ok([]).
+compile_all([rewrite(L,R)|Rules], Result) :- true |
+    variables(L, [], LVars, 0, Next, LeftOK),
+    variables(R, [], RVars, 0, _, RightOK),
+    rhs_bound(RVars, LVars, Bound),
+    compile_checked(LeftOK, RightOK, Bound, L, R, Next, Rules, Result).
+otherwise.
+compile_all(_, Result) :- true | Result = error(invalid_rewrite).
+
+variables(v(ID), Vars, Out, Max, Next, OK) :- integer(ID), ID >= 0, ID < 268435455 |
+    Limit := ID + 1, datalog:max(Max, Limit, Next), Out = [ID|Vars], OK = true.
+variables(s(F,Args), Vars, Out, Max, Next, OK) :- atom(F) |
+    variables_list(Args, Vars, Out, Max, Next, OK).
+variables(a(A), Vars, Out, Max, Next, OK) :- atom(A) |
+    Out = Vars, Next = Max, OK = true.
+variables(i(I), Vars, Out, Max, Next, OK) :- integer(I) |
+    Out = Vars, Next = Max, OK = true.
+otherwise.
+variables(_, Vars, Out, Max, Next, OK) :- true |
+    Out = Vars, Next = Max, OK = false.
+
+variables_list([], Vars, Out, Max, Next, OK) :- true |
+    Out = Vars, Next = Max, OK = true.
+variables_list([X|Xs], Vars, Out, Max, Next, OK) :- true |
+    variables(X, Vars, More, Max, Limit, HeadOK),
+    variables_list(Xs, More, Out, Limit, Next, TailOK),
+    datalog:head_ok(HeadOK, TailOK, OK).
+otherwise.
+variables_list(_, Vars, Out, Max, Next, OK) :- true |
+    Out = Vars, Next = Max, OK = false.
+
+rhs_bound([], _, OK) :- true | OK = true.
+rhs_bound([ID|IDs], Vars, OK) :- true |
+    datalog:memb(Vars, ID, Found), rhs_next(Found, IDs, Vars, OK).
+
+rhs_next(true, IDs, Vars, OK) :- true | rhs_bound(IDs, Vars, OK).
+rhs_next(false, _, _, OK) :- true | OK = false.
+
+compile_checked(true, true, true, L, R, Next, Rules, Result) :- true |
+    compile_left(L, Next, Root, Body, NV),
+    compile_right(R, RHS),
+    Head = s(egg_match,[Root,RHS]),
+    compile_all(Rules, More),
+    compile_rest(More, rule(Head,Body,[],[],NV), Result).
+otherwise.
+compile_checked(_, _, _, _, _, _, _, Result) :- true | Result = error(invalid_rewrite).
+
+compile_rest(ok(Rules), Rule, Result) :- true | Result = ok([Rule|Rules]).
+compile_rest(error(E), _, Result) :- true | Result = error(E).
+
+compile_left(v(ID), N, Root, Body, NV) :- true |
+    Root = v(ID), Body = [s(egg_class,[v(ID)])], NV = N.
+otherwise.
+compile_left(L, N, Root, Body, NV) :- true |
+    pattern(L, N, NV, Root, Body, []).
+
+pattern(v(ID), N, NV, Root, Body, Tail) :- true |
+    Root = v(ID), NV = N, Body = Tail.
+pattern(s(F,Args), N, NV, Root, Body, Tail) :- true |
+    Child := N + 1, Root = v(N),
+    Body = [s(egg_node,[s(ctor,[a(F)]),s(children,Roots),v(N)])|Rest],
+    patterns(Args, Child, NV, Roots, Rest, Tail).
+otherwise.
+pattern(Leaf, N, NV, Root, Body, Tail) :- true |
+    NV := N + 1, Root = v(N),
+    Body = [s(egg_node,[s(leaf,[Leaf]),s(children,[]),v(N)])|Tail].
+
+patterns([], N, NV, Roots, Body, Tail) :- true | NV = N, Roots = [], Body = Tail.
+patterns([P|Ps], N, NV, Roots, Body, Tail) :- true |
+    pattern(P, N, Next, R, Body, Rest), Roots = [R|Rs],
+    patterns(Ps, Next, NV, Rs, Rest, Tail).
+
+compile_right(v(ID), RHS) :- true | RHS = s(class,[v(ID)]).
+compile_right(s(F,Args), RHS) :- true |
+    compile_children(Args, Children), RHS = s(build,[a(F),s(children,Children)]).
+otherwise.
+compile_right(Leaf, RHS) :- true | RHS = s(leaf,[Leaf]).
+
+compile_children([], Out) :- true | Out = [].
+compile_children([X|Xs], Out) :- true |
+    compile_right(X, Value), Out = [Value|Rest], compile_children(Xs, Rest).
+
+begin(error(E), Limit, _, Result, Remaining) :- true |
+    Result = error(E), Remaining = Limit.
+begin(ok(Rules), Limit, State, Result, Remaining) :- true |
+    view(State, Facts), datalog:add_facts(Facts, [], Model, Seed),
+    loop(Rules, Seed, Model, State, Limit, Result, Remaining).
+
+view(tables(_,eg(_,_,_,Nodes),_,_), Facts) :- true | view_nodes(Nodes, Facts).
+
+view_nodes([], Out) :- true | Out = [].
+view_nodes([n(Op,Children,ID)|Ns], Out) :- true |
+    node_op(Op, Tag), wrap_ids(Children, IDs),
+    Out = [f(egg_node,[Tag,s(children,IDs),i(ID)]),f(egg_class,[i(ID)])|Rest],
+    view_nodes(Ns, Rest).
+
+node_op(a(A), Tag) :- true | Tag = s(leaf,[a(A)]).
+node_op(i(I), Tag) :- true | Tag = s(leaf,[i(I)]).
+otherwise.
+node_op(Op, Tag) :- true | Tag = s(ctor,[a(Op)]).
+
+wrap_ids([], Out) :- true | Out = [].
+wrap_ids([ID|IDs], Out) :- true | Out = [i(ID)|Rest], wrap_ids(IDs, Rest).
+
+loop(_, [], _, State, Fuel, Result, Remaining) :- true |
+    Result = saturated(State), Remaining = Fuel.
+loop(_, [_|_], _, State, 0, Result, Remaining) :- true |
+    Result = limit(State), Remaining = 0.
+loop(Rules, [D|Ds], Model, State, Fuel, Result, Remaining) :- Fuel > 0 |
+    datalog:group([D|Ds], Delta),
+    datalog:derive(Rules, Delta, Model, Candidates, []),
+    datalog:sort_facts(Candidates, Ordered),
+    unique_matches(Ordered, Matches),
+    apply_matches(Matches, State, Next),
+    after_matches(Next, Rules, Model, Fuel, Result, Remaining).
+
+unique_matches([], Out) :- true | Out = [].
+unique_matches([M|Ms], Out) :- true | Out = [M|Rest], skip_match(Ms, M, Rest).
+
+skip_match([M|Ms], M, Out) :- true | skip_match(Ms, M, Out).
+otherwise.
+skip_match(Ms, _, Out) :- true | unique_matches(Ms, Out).
+
+apply_matches([], State, Next) :- true | Next = ok(State).
+apply_matches([M|Ms], tables(Schema,Graph,Rows,_), Next) :- true |
+    apply_all([M|Ms], Graph, Updated),
+    egg_tables:rebuild(Schema, Updated, Rows, Next).
+
+apply_all([], Graph, Out) :- true | Out = Graph.
+apply_all([f(egg_match,[i(Root),RHS])|Rest], Graph, Out) :- true |
+    instantiate(RHS, Graph, Next, ID), egraph:union(Root, ID, Next, Joined),
+    apply_all(Rest, Joined, Out).
+
+instantiate(s(class,[i(ID)]), Graph, Out, Class) :- true |
+    Out = Graph, Class = ID.
+instantiate(s(leaf,[Leaf]), Graph, Out, Class) :- true |
+    egraph:add_term(Leaf, Graph, Out, Class).
+instantiate(s(build,[a(F),s(children,Args)]), Graph, Out, ID) :- true |
+    instantiate_args(Args, Graph, Next, Children),
+    egraph:add_node(F, Children, Next, Out, ID).
+
+instantiate_args([], Graph, Out, IDs) :- true | Out = Graph, IDs = [].
+instantiate_args([A|As], Graph, Out, IDs) :- true |
+    instantiate(A, Graph, Next, ID), IDs = [ID|Rest],
+    instantiate_args(As, Next, Out, Rest).
+
+after_matches(ok(State), Rules, Old, Fuel, Result, Remaining) :- true |
+    view(State, Facts),
+    datalog:add_facts(Facts, [], Model, _),
+    egg_tables:view_difference(Model, Old, Inserted),
+    Left := Fuel - 1, loop(Rules, Inserted, Model, State, Left, Result, Remaining).
+after_matches(error(E), _, _, Fuel, Result, Remaining) :- true |
+    Result = error(E), Remaining := Fuel - 1.

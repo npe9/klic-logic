@@ -1,0 +1,194 @@
+% Exact integers with little-endian base-1000 limbs. All intermediate
+% arithmetic fits in a signed 32-bit word. Zero is integer(positive,[]).
+% Arithmetic takes canonical integer values from parse/2 or this module.
+:- module kml_integer.
+
+parse(Text, Result) :- string(Text, Length, 8), Length > 0, string_element(Text, 0, First) |
+    prefix(First, Start, Sign), Index := Length - 1,
+    decimal(Text, Index, Start, 1, 0, Parsed),
+    parsed_integer(Parsed, Sign, Result).
+otherwise.
+parse(_, Result) :- true | Result = error(invalid_integer).
+
+prefix(45, Start, Sign) :- true | Start = 1, Sign = negative.
+prefix(43, Start, Sign) :- true | Start = 1, Sign = positive.
+otherwise.
+prefix(_, Start, Sign) :- true | Start = 0, Sign = positive.
+
+decimal(_, I, Start, 1, 0, Result) :- I < Start | Result = ok([]).
+decimal(_, I, Start, Place, Acc, Result) :- I < Start, Place > 1 |
+    Result = ok([Acc]).
+decimal(Text, I, Start, Place, Acc, Result) :- I >= Start, string_element(Text,I,C) |
+    decimal_digit(C, Text, I, Start, Place, Acc, Result).
+
+decimal_digit(C, Text, I, Start, Place, Acc, Result) :- C >= 48, C =< 57 |
+    Limb := Acc + (C - 48) * Place, Next := I - 1,
+    decimal_limb(Place, Text, Next, Start, Limb, Result).
+otherwise.
+decimal_digit(_, _, _, _, _, _, Result) :- true | Result = error(invalid_integer).
+
+decimal_limb(100, Text, Next, Start, Limb, Result) :- true |
+    decimal(Text, Next, Start, 1, 0, Higher), prepend_limb(Higher, Limb, Result).
+otherwise.
+decimal_limb(Place, Text, Next, Start, Limb, Result) :- true |
+    Power := Place * 10, decimal(Text, Next, Start, Power, Limb, Result).
+
+prepend_limb(error(E), _, Out) :- true | Out = error(E).
+prepend_limb(ok(Limbs), L, Out) :- true | Out = ok([L|Limbs]).
+
+parsed_integer(error(E), _, Result) :- true | Result = error(E).
+parsed_integer(ok([]), _, Result) :- true | Result = error(invalid_integer).
+parsed_integer(ok([A|As]), Sign, Result) :- true |
+    canonical(Sign, [A|As], Value), Result = ok(Value).
+
+canonical(Sign, Limbs, Value) :- true |
+    trim(Limbs, Normal), canonical_sign(Normal, Sign, Value).
+
+trim([], Out) :- true | Out = [].
+trim([X|Xs], Out) :- true | trim(Xs, Rest), trim_limb(X, Rest, Out).
+
+trim_limb(0, [], Out) :- true | Out = [].
+otherwise.
+trim_limb(X, Rest, Out) :- true | Out = [X|Rest].
+
+canonical_sign([], _, Value) :- true | Value = integer(positive,[]).
+canonical_sign([A|As], Sign, Value) :- true | Value = integer(Sign,[A|As]).
+
+add_exact(integer(S,A), integer(S,B), Value) :- true |
+    add_limbs(A, B, 0, Limbs), canonical_sign(Limbs, S, Value).
+otherwise.
+add_exact(integer(S,A), integer(T,B), Value) :- true |
+    compare_limbs(A, B, Order), add_opposite(Order, S, A, T, B, Value).
+
+subtract_exact(A, integer(S,B), Value) :- true |
+    opposite(S, T), add_exact(A, integer(T,B), Value).
+
+opposite(positive, Out) :- true | Out = negative.
+opposite(negative, Out) :- true | Out = positive.
+
+add_opposite(0, _, _, _, _, Value) :- true | Value = integer(positive,[]).
+add_opposite(C, S, A, _, B, Value) :- C > 0 |
+    subtract_limbs(A, B, 0, Limbs), canonical(S, Limbs, Value).
+add_opposite(C, _, A, T, B, Value) :- C < 0 |
+    subtract_limbs(B, A, 0, Limbs), canonical(T, Limbs, Value).
+
+add_limbs([], [], 0, Out) :- true | Out = [].
+add_limbs([], [], 1, Out) :- true | Out = [1].
+add_limbs([A|As], [], Carry, Out) :- true | add_digit(A, 0, As, [], Carry, Out).
+add_limbs([], [B|Bs], Carry, Out) :- true | add_digit(0, B, [], Bs, Carry, Out).
+add_limbs([A|As], [B|Bs], Carry, Out) :- true | add_digit(A, B, As, Bs, Carry, Out).
+
+add_digit(A, B, As, Bs, Carry, Out) :- true |
+    Sum := A + B + Carry, Digit := Sum mod 1000, Next := Sum / 1000,
+    Out = [Digit|Rest], add_limbs(As, Bs, Next, Rest).
+
+subtract_limbs([], [], 0, Out) :- true | Out = [].
+subtract_limbs([A|As], [], Borrow, Out) :- true | subtract_digit(A, 0, As, [], Borrow, Out).
+subtract_limbs([A|As], [B|Bs], Borrow, Out) :- true | subtract_digit(A, B, As, Bs, Borrow, Out).
+
+subtract_digit(A, B, As, Bs, Borrow, Out) :- true |
+    D := A - B - Borrow, adjust_difference(D, Digit, Next),
+    Out = [Digit|Rest], subtract_limbs(As, Bs, Next, Rest).
+
+adjust_difference(D, X, Borrow) :- D < 0 | X := D + 1000, Borrow = 1.
+adjust_difference(D, X, Borrow) :- D >= 0 | X = D, Borrow = 0.
+
+multiply_exact(integer(S,A), integer(T,B), Value) :- true |
+    multiply_limbs(A, B, Limbs), product_sign(S, T, Sign),
+    canonical(Sign, Limbs, Value).
+
+product_sign(S, S, Out) :- true | Out = positive.
+otherwise.
+product_sign(_, _, Out) :- true | Out = negative.
+
+multiply_limbs([], _, Out) :- true | Out = [].
+multiply_limbs([A|As], B, Out) :- true |
+    multiply_digit(B, A, 0, Row), multiply_limbs(As, B, Rest),
+    add_limbs(Row, [0|Rest], 0, Out).
+
+multiply_digit([], _, 0, Out) :- true | Out = [].
+multiply_digit([], _, Carry, Out) :- Carry > 0 | Out = [Carry].
+multiply_digit([B|Bs], A, Carry, Out) :- true |
+    Product := A * B + Carry, Digit := Product mod 1000, Next := Product / 1000,
+    Out = [Digit|Rest], multiply_digit(Bs, A, Next, Rest).
+
+compare_exact(integer(positive,A), integer(positive,B), Order) :- true |
+    compare_limbs(A, B, Order).
+compare_exact(integer(negative,A), integer(negative,B), Order) :- true |
+    compare_limbs(B, A, Order).
+compare_exact(integer(negative,_), integer(positive,_), Order) :- true | Order = -1.
+compare_exact(integer(positive,_), integer(negative,_), Order) :- true | Order = 1.
+
+compare_limbs([], [], Out) :- true | Out = 0.
+compare_limbs([], [_|_], Out) :- true | Out = -1.
+compare_limbs([_|_], [], Out) :- true | Out = 1.
+compare_limbs([A|As], [B|Bs], Out) :- true |
+    compare_limbs(As, Bs, Higher), ordered_digit(Higher, A, B, Out).
+
+ordered_digit(0, A, B, Out) :- A < B | Out = -1.
+ordered_digit(0, A, B, Out) :- A =:= B | Out = 0.
+ordered_digit(0, A, B, Out) :- A > B | Out = 1.
+ordered_digit(Higher, _, _, Out) :- Higher =\= 0 | Out = Higher.
+
+format_exact(integer(Sign,Limbs), Text) :- true |
+    sign_codes(Sign, Codes, More), magnitude_codes(Limbs, More),
+    generic:new(string, Text, Codes, 8).
+
+sign_codes(positive, Codes, More) :- true | Codes = More.
+sign_codes(negative, Codes, More) :- true | Codes = [45|More].
+
+magnitude_codes([], Codes) :- true | Codes = [48].
+magnitude_codes([X|Xs], Codes) :- true | digits_high_first([X|Xs], Codes, []).
+
+digits_high_first([X], Out, Tail) :- true | leading_digits(X, Out, Tail).
+digits_high_first([X,Y|Rest], Out, Tail) :- true |
+    digits_high_first([Y|Rest], Out, More), padded_digits(X, More, Tail).
+
+leading_digits(X, Out, Tail) :- X < 10 | D := X + 48, Out = [D|Tail].
+leading_digits(X, Out, Tail) :- X >= 10, X < 100 |
+    A := X / 10 + 48, B := X mod 10 + 48, Out = [A,B|Tail].
+leading_digits(X, Out, Tail) :- X >= 100 | padded_digits(X, Out, Tail).
+
+padded_digits(X, Out, Tail) :- true |
+    A := X / 100 + 48, B := (X / 10) mod 10 + 48, C := X mod 10 + 48,
+    Out = [A,B,C|Tail].
+
+% Operations used by the evaluator and emitted code. Unlike the internal
+% arithmetic API these also reject malformed values from untyped ASTs.
+literal_value(Text, Out) :- true |
+    parse(Text, Parsed), wrap_literal(Parsed, Out).
+
+wrap_literal(ok(N), Out) :- true | Out = ok(exact(N)).
+wrap_literal(error(E), Out) :- true | Out = error(E).
+
+operation(Op, A, B, Out) :- true |
+    valid_value(A, Left), valid_value(B, Right), apply_operation(Left, Right, Op, A, B, Out).
+
+valid_value(exact(integer(positive,[])), OK) :- true | OK = true.
+valid_value(exact(integer(Sign,[L|Ls])), OK) :- true |
+    valid_sign(Sign, S), valid_limbs([L|Ls], M), valid_both(S, M, OK).
+otherwise.
+valid_value(_, OK) :- true | OK = false.
+
+valid_sign(positive, OK) :- true | OK = true.
+valid_sign(negative, OK) :- true | OK = true.
+otherwise.
+valid_sign(_, OK) :- true | OK = false.
+
+valid_limbs([L], OK) :- integer(L), L > 0, L < 1000 | OK = true.
+valid_limbs([L,M|Ls], OK) :- integer(L), L >= 0, L < 1000 | valid_limbs([M|Ls], OK).
+otherwise.
+valid_limbs(_, OK) :- true | OK = false.
+
+valid_both(true, true, OK) :- true | OK = true.
+otherwise.
+valid_both(_, _, OK) :- true | OK = false.
+
+apply_operation(true, true, add, exact(A), exact(B), Out) :- true |
+    add_exact(A,B,V), Out = ok(exact(V)).
+apply_operation(true, true, subtract, exact(A), exact(B), Out) :- true |
+    subtract_exact(A,B,V), Out = ok(exact(V)).
+apply_operation(true, true, multiply, exact(A), exact(B), Out) :- true |
+    multiply_exact(A,B,V), Out = ok(exact(V)).
+otherwise.
+apply_operation(_, _, _, _, _, Out) :- true | Out = error(invalid_integer_operation).

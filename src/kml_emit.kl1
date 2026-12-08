@@ -1,0 +1,26 @@
+% Emit a standalone entry module with one executable clause per label.
+% Output is a KLIC term I/O stream. Callers choose the destination.
+:- module kml_emit.
+
+emit(Expr, Out, Tail) :- true |
+    kml_lower:lower(Expr, Program), emit_program(Program, Out, Tail).
+
+emit_program(program(Label,Entries), Out, Tail) :- true |
+    term:text(":- module kml_program.\n\nrun(R) :- true | entry(", Out, A),
+    A = [puttq(Label)|B],
+    term:text(",[],store(0,[]),_,R).\n\n", B, C),
+    emit_entries(Entries, C, Tail).
+
+emit_entries([], Out, Tail) :- true | Out = Tail.
+emit_entries([entry(Label,Op)|Rest], Out, Tail) :- functor(Op,F,Arity) |
+    term:text("entry(", Out, A), A = [puttq(Label)|B],
+    term:text(",E,S,O,R) :- true | kml_runtime:", B, C),
+    C = [puttq(F),putc(40)|D],
+    emit_operands(1, Arity, Op, D, E),
+    term:text("E,S,O,R).\n", E, Next),
+    emit_entries(Rest, Next, Tail).
+
+emit_operands(I, Arity, _, Out, Tail) :- I > Arity | Out = Tail.
+emit_operands(I, Arity, Op, Out, Tail) :- I =< Arity, arg(I,Op,Arg) |
+    Out = [puttq(Arg),putc(44)|Rest], Next := I + 1,
+    emit_operands(Next, Arity, Op, Rest, Tail).

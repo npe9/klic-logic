@@ -1,0 +1,17 @@
+{
+  "facts": [
+    {"predicate":"edge","args":["ana","béa"]},
+    {"predicate":"edge","args":["béa","céa"]},
+    {"predicate":"blocked","args":["béa"]}
+  ],
+  "rules": [
+    {"id":"base","head":{"predicate":"path","args":["$X","$Y"]},
+     "body":[{"predicate":"edge","args":["$X","$Y"]}]},
+    {"id":"step","head":{"predicate":"path","args":["$X","$Y"]},
+     "body":[{"predicate":"edge","args":["$X","$Z"]},{"predicate":"path","args":["$Z","$Y"]}]},
+    {"id":"filter","head":{"predicate":"résultat","args":["$X"]},
+     "body":[{"predicate":"path","args":["$X","céa"]}],
+     "negated":[{"predicate":"blocked","args":["$X"]}]}
+  ],
+  "max_rounds": 5
+}

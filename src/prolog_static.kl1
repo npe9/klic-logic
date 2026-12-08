@@ -1,0 +1,5 @@
+% Default empty static module. Link a prologc-generated replacement to
+% preload an application while keeping the same interpreter and CLI.
+:- module prolog_static.
+
+database(DB) :- true | DB = [].

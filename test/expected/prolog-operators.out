@@ -1,0 +1,20 @@
+X = a
+no more (1 solutions)
+yes
+no more (1 solutions)
+X = f
+no more (1 solutions)
+yes
+no more (1 solutions)
+X = mark(a)
+no more (1 solutions)
+X = b
+no more (1 solutions)
+yes
+no more (1 solutions)
+error: invalid_operator_declaration
+error: invalid_operator_declaration
+error: invalid_operator_declaration
+error: invalid_operator_declaration
+X = b
+no more (1 solutions)

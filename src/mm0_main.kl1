@@ -1,0 +1,42 @@
+% Binary-only MM0 checker. Input axioms are trusted.
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In)),stdout(normal(Out)),stderr(normal(Err))]),
+    unix:argv(Args), bytes(In, Bytes), request(Args, Bytes, Result), report(Result, Out, Err).
+
+request([], Bytes, Result) :- true | mm0_db:verify(Bytes, Result).
+request(["names"], Bytes, Result) :- true |
+    mm0_names:public_names(Bytes, Read), names_result(Read, Result).
+request(["source"], Bytes, Result) :- true |
+    mm0_source:read(Bytes, Read), source_result(Read, Result).
+request(["headers"], Bytes, Result) :- true |
+    mm0_source:headers(Bytes, Read), source_result(Read, Result).
+request(["elaborate"], Bytes, Result) :- true |
+    mm0_elaborate:read(Bytes, Read), source_result(Read, Result).
+request(["pair",File], Spec, Result) :- true |
+    klicio:klicio([read_open(File,Opened)]), pair_file(Opened, Spec, Result).
+otherwise.
+request(_, _, Result) :- true | Result = error(usage("mm0-check [names|source|headers|elaborate|pair FILE]")).
+
+pair_file(normal(In), Spec, Result) :- true |
+    bytes(In, Binary), mm0_pair:verify(Spec, Binary, Result).
+otherwise.
+pair_file(_, _, Result) :- true | Result = error(cannot_open_certificate).
+
+source_result(ok(Statements), Result) :- true | Result = source(Statements).
+source_result(error(E), Result) :- true | Result = error(E).
+
+names_result(ok(Names), Result) :- true | Result = names(Names).
+names_result(error(E), Result) :- true | Result = error(E).
+
+bytes(In, Bytes) :- true | In = [getc(B)|Rest], byte(B, Rest, Bytes).
+byte(-1, Rest, Bytes) :- true | Rest = [], Bytes = [].
+byte(B, Rest, Bytes) :- B >= 0 | Bytes = [B|More], bytes(Rest, More).
+
+report(ok(N), Out, Err) :- true | Out = [puttq(verified_binary(N)),nl,fflush(_)], Err = [].
+report(names(Names), Out, Err) :- true | Out = [puttq(public_names(Names)),nl,fflush(_)], Err = [].
+report(source(Stmts), Out, Err) :- true | Out = [puttq(source_declarations(Stmts)),nl,fflush(_)], Err = [].
+report(paired(N), Out, Err) :- true | Out = [puttq(verified_pair(N)),nl,fflush(_)], Err = [].
+report(error(E), Out, Err) :- true | Out = [], Err = [puttq(E),nl,fflush(Done)], stop(Done).
+stop(Done) :- wait(Done) | unix:exit(1).

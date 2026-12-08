@@ -1,0 +1,250 @@
+% Metamath proof stack over normalized statements. Expressions use c(Symbol)
+% and v(Symbol). Rules contain mandatory hypotheses in declaration order.
+% Active hypotheses and disjoint-variable declarations belong to the theorem
+% being checked. Rules must come from validated axioms or earlier theorems.
+:- module metamath_replay.
+
+verify(Proof, Goal, Context, Result) :- true |
+    replay(Proof, Context, [], [], 0, Goal, Result).
+
+replay([], _, Stack, _, _, Goal, Result) :- true |
+    finish(Stack, Goal, Result).
+replay([Step|Steps], Context, Stack, Saved, N, Goal, Result) :- true |
+    instruction(Step, Context, Stack, Saved, N, Next),
+    continue(Next, Steps, Context, Goal, Result).
+otherwise.
+replay(_, _, _, _, _, _, Result) :- true | Result = error(invalid_proof).
+
+finish([Goal], Goal, Result) :- true | Result = ok.
+otherwise.
+finish([_], _, Result) :- true | Result = error(conclusion_mismatch).
+otherwise.
+finish(_, _, Result) :- true | Result = error(final_stack_size).
+
+continue(error(E), _, _, _, Result) :- true | Result = error(E).
+continue(ok(Stack,Saved,N), Steps, Context, Goal, Result) :- true |
+    replay(Steps, Context, Stack, Saved, N, Goal, Result).
+
+instruction(label(Label), context(Active,Rules,DV), Stack, Saved, N, Out) :- true |
+    lookup(Label, Active, Local), dispatch(Local, Label, Rules, DV, Stack, Next),
+    update_stack(Next, Saved, N, Out).
+instruction(save, _, [Top|Stack], Saved, N, Out) :- true |
+    subst:bind(N, Top, Saved, New), Next := N + 1,
+    Out = ok([Top|Stack],New,Next).
+instruction(recall(I), _, Stack, Saved, N, Out) :- integer(I), I >= 0, I < N |
+    subst:lookup(I, Saved, some(Expr)), Out = ok([Expr|Stack],Saved,N).
+otherwise.
+instruction(Step, _, _, _, _, Out) :- true | Out = error(invalid_step(Step)).
+
+lookup(_, [], Out) :- true | Out = none.
+lookup(Key, [entry(Key,Value)|_], Out) :- true | Out = some(Value).
+otherwise.
+lookup(Key, [_|Rest], Out) :- true | lookup(Key, Rest, Out).
+
+dispatch(some(Expr), _, _, _, Stack, Next) :- true | Next = ok([Expr|Stack]).
+dispatch(none, Label, Rules, DV, Stack, Next) :- true |
+    lookup(Label, Rules, Rule), apply_rule(Rule, Label, Stack, DV, Next).
+
+apply_rule(none, Label, _, _, Out) :- true | Out = error(unknown_label(Label)).
+apply_rule(some(rule(Hyps,Required,Expr)), Label, Stack, DV, Out) :- true |
+    reverse(Hyps, [], Rev), arguments(Rev, Stack, [], Args),
+    bind_arguments(Args, Label, Required, Expr, DV, Out).
+
+reverse([], Acc, Out) :- true | Out = Acc.
+reverse([X|Xs], Acc, Out) :- true | reverse(Xs, [X|Acc], Out).
+
+arguments([], Stack, Pairs, Out) :- true | Out = ok(Pairs,Stack).
+arguments([H|Hs], [X|Xs], Pairs, Out) :- true |
+    arguments(Hs, Xs, [arg(H,X)|Pairs], Out).
+arguments([_|_], [], _, Out) :- true | Out = error(stack_underflow).
+
+bind_arguments(error(E), Label, _, _, _, Out) :- true | Out = error(at(Label,E)).
+bind_arguments(ok(Args,Stack), Label, Required, Expr, DV, Out) :- true |
+    bindings(Args, [], Bound),
+    check_bound(Bound, Args, Required, Expr, DV, Applied),
+    push(Applied, Label, Stack, Out).
+
+bindings([], S, Out) :- true | Out = ok(S).
+bindings([arg(essential(_),_)|Args], S, Out) :- true | bindings(Args, S, Out).
+bindings([arg(floating(Type,Var),[c(Type)|Body])|Args], S, Out) :- true |
+    lookup(Var, S, Found), bind_floating(Found, Var, Body, S, Next),
+    bindings_next(Next, Args, Out).
+otherwise.
+bindings([arg(floating(Type,Var),_)|_], _, Out) :- true |
+    Out = error(floating_type(Type,Var)).
+
+bind_floating(none, Var, Body, S, Out) :- true | Out = ok([entry(Var,Body)|S]).
+bind_floating(some(Body), _, Body, S, Out) :- true | Out = ok(S).
+otherwise.
+bind_floating(_, Var, _, _, Out) :- true | Out = error(inconsistent_floating(Var)).
+
+bindings_next(error(E), _, Out) :- true | Out = error(E).
+bindings_next(ok(S), Args, Out) :- true | bindings(Args, S, Out).
+
+check_bound(error(E), _, _, _, _, Out) :- true | Out = error(E).
+check_bound(ok(S), Args, Required, Expr, DV, Out) :- true |
+    essentials(Args, S, Checked), check_essentials(Checked, Required, Expr, DV, S, Out).
+
+essentials([], _, Out) :- true | Out = ok.
+essentials([arg(floating(_,_),_)|Args], S, Out) :- true | essentials(Args, S, Out).
+essentials([arg(essential(Expr),Actual)|Args], S, Out) :- true |
+    substitute(Expr, S, Expanded), match_essential(Expanded, Actual, Args, S, Out).
+
+match_essential(error(E), _, _, _, Out) :- true | Out = error(E).
+match_essential(ok(Actual), Actual, Args, S, Out) :- true | essentials(Args, S, Out).
+otherwise.
+match_essential(ok(_), _, _, _, Out) :- true | Out = error(essential_mismatch).
+
+check_essentials(error(E), _, _, _, _, Out) :- true | Out = error(E).
+check_essentials(ok, Required, Expr, DV, S, Out) :- true |
+    disjoint(Required, S, DV, Checked), conclude(Checked, Expr, S, Out).
+
+disjoint([], _, _, Out) :- true | Out = ok.
+disjoint([dv(X,Y)|Pairs], S, DV, Out) :- true |
+    lookup(X, S, A), lookup(Y, S, B), cross_substitutions(A, B, X, Y, DV, Checked),
+    disjoint_next(Checked, Pairs, S, DV, Out).
+
+cross_substitutions(some(A), some(B), _, _, DV, Out) :- true | cross(A, B, DV, Out).
+otherwise.
+cross_substitutions(_, _, X, Y, _, Out) :- true | Out = error(unbound_disjoint_pair(X,Y)).
+
+disjoint_next(error(E), _, _, _, Out) :- true | Out = error(E).
+disjoint_next(ok, Pairs, S, DV, Out) :- true | disjoint(Pairs, S, DV, Out).
+
+cross([], _, _, Out) :- true | Out = ok.
+cross([c(_)|Rest], B, DV, Out) :- true | cross(Rest, B, DV, Out).
+cross([v(X)|Rest], B, DV, Out) :- true |
+    against(X, B, DV, Checked), cross_next(Checked, Rest, B, DV, Out).
+
+cross_next(error(E), _, _, _, Out) :- true | Out = error(E).
+cross_next(ok, Rest, B, DV, Out) :- true | cross(Rest, B, DV, Out).
+
+against(_, [], _, Out) :- true | Out = ok.
+against(X, [c(_)|Rest], DV, Out) :- true | against(X, Rest, DV, Out).
+against(X, [v(X)|_], _, Out) :- true | Out = error(disjoint_violation(X,X)).
+otherwise.
+against(X, [v(Y)|Rest], DV, Out) :- true |
+    has_pair(X, Y, DV, Found), continue_against(Found, X, Y, Rest, DV, Out).
+
+has_pair(_, _, [], Out) :- true | Out = false.
+has_pair(X, Y, [dv(X,Y)|_], Out) :- true | Out = true.
+otherwise.
+has_pair(X, Y, [dv(Y,X)|_], Out) :- true | Out = true.
+otherwise.
+has_pair(X, Y, [_|Rest], Out) :- true | has_pair(X, Y, Rest, Out).
+
+continue_against(false, X, Y, _, _, Out) :- true | Out = error(disjoint_violation(X,Y)).
+continue_against(true, X, _, Rest, DV, Out) :- true | against(X, Rest, DV, Out).
+
+conclude(error(E), _, _, Out) :- true | Out = error(E).
+conclude(ok, Expr, S, Out) :- true | substitute(Expr, S, Out).
+
+substitute([], _, Out) :- true | Out = ok([]).
+substitute([c(C)|Rest], S, Out) :- true |
+    substitute(Rest, S, Tail), prefix([c(C)], Tail, Out).
+substitute([v(V)|Rest], S, Out) :- true |
+    lookup(V, S, Found), replacement(Found, V, Rest, S, Out).
+
+replacement(none, V, _, _, Out) :- true | Out = error(unbound_variable(V)).
+replacement(some(Cs), _, Rest, S, Out) :- true |
+    substitute(Rest, S, Tail), prefix(Cs, Tail, Out).
+
+prefix(_, error(E), Out) :- true | Out = error(E).
+prefix(Cs, ok(Rest), Out) :- true | append(Cs, Rest, All), Out = ok(All).
+
+append([], Tail, Out) :- true | Out = Tail.
+append([X|Xs], Tail, Out) :- true | Out = [X|Rest], append(Xs, Tail, Rest).
+
+push(error(E), Label, _, Out) :- true | Out = error(at(Label,E)).
+push(ok(Expr), _, Stack, Out) :- true | Out = ok([Expr|Stack]).
+
+update_stack(error(E), _, _, Out) :- true | Out = error(E).
+update_stack(ok(Stack), Saved, N, Out) :- true | Out = ok(Stack,Saved,N).
+
+% Compressed reference numbers first address mandatory hypotheses, then
+% explicit labels, then earlier saved entries. The current number of
+% available entries bounds the prefix before any multiplication.
+compressed(Mandatory, Labels, Codes, Goal, Context, Result) :- true |
+    validate_labels(Labels, Mandatory, Context, Checked),
+    compressed_labels(Checked, Mandatory, Labels, Codes, Goal, Context, Result).
+
+validate_labels([], _, _, Out) :- true | Out = ok.
+validate_labels([Label|Rest], Mandatory, context(Active,Rules,DV), Out) :- true |
+    mandatory_label(Label, Mandatory, Required),
+    lookup(Label, Active, Local), lookup(Label, Rules, Rule),
+    valid_label(Required, Local, Rule, Label, Checked),
+    labels_next(Checked, Rest, Mandatory, context(Active,Rules,DV), Out).
+
+mandatory_label(_, [], Out) :- true | Out = false.
+mandatory_label(Label, [Label|_], Out) :- true | Out = true.
+otherwise.
+mandatory_label(Label, [_|Rest], Out) :- true | mandatory_label(Label, Rest, Out).
+
+valid_label(true, _, _, Label, Out) :- true | Out = error(mandatory_label_relisted(Label)).
+valid_label(false, none, none, Label, Out) :- true | Out = error(unknown_label(Label)).
+otherwise.
+valid_label(false, _, _, _, Out) :- true | Out = ok.
+
+labels_next(error(E), _, _, _, Out) :- true | Out = error(E).
+labels_next(ok, Rest, Mandatory, Context, Out) :- true |
+    validate_labels(Rest, Mandatory, Context, Out).
+
+compressed_labels(error(E), _, _, _, _, _, Result) :- true | Result = error(E).
+compressed_labels(ok, Mandatory, Labels, Codes, Goal, Context, Result) :- true |
+    label_indexes(Mandatory, 0, [], Offset, First),
+    label_indexes(Labels, Offset, First, Count, Index),
+    decode(Codes, Count, Index, 0, 0, Proof, Status),
+    verify_decoded(Status, Proof, Goal, Context, Result).
+
+label_indexes([], Count, Index, N, Out) :- true | N = Count, Out = Index.
+label_indexes([Label|Rest], Count, Index, N, Out) :- true |
+    Next := Count + 1, subst:bind(Next, Label, Index, Updated),
+    label_indexes(Rest, Next, Updated, N, Out).
+
+decode([], _, _, _, 0, Proof, Status) :- true | Proof = [], Status = ok.
+decode([], _, _, _, Prefix, _, Status) :- Prefix > 0 |
+    Status = error(truncated_compressed_number).
+decode([Code|Rest], Count, Index, Saved, Prefix, Proof, Status) :- Code >= 65, Code =< 84 |
+    Number := Prefix * 20 + Code - 64,
+    decode_reference(Number, Rest, Count, Index, Saved, Proof, Status).
+decode([Code|Rest], Count, Index, Saved, Prefix, Proof, Status) :- Code >= 85, Code =< 89 |
+    Limit := (Count + Saved - 1) / 20,
+    Next := Prefix * 5 + Code - 84,
+    decode_prefix(Next, Limit, Rest, Count, Index, Saved, Proof, Status).
+decode([C|Rest], Count, Index, Saved, Prefix, Proof, Status) :- C >= 9, C =< 13 |
+    decode(Rest, Count, Index, Saved, Prefix, Proof, Status).
+decode([32|Rest], Count, Index, Saved, Prefix, Proof, Status) :- true |
+    decode(Rest, Count, Index, Saved, Prefix, Proof, Status).
+otherwise.
+decode([C|_], _, _, _, _, _, Status) :- true |
+    Status = error(invalid_compressed_character(C)).
+
+decode_prefix(Next, Limit, Rest, Count, Index, Saved, Proof, Status) :- Next =< Limit |
+    decode(Rest, Count, Index, Saved, Next, Proof, Status).
+decode_prefix(Next, Limit, _, _, _, _, _, Status) :- Next > Limit |
+    Status = error(compressed_reference_out_of_range).
+
+decode_reference(N, Rest, Count, Index, Saved, Proof, Status) :- N =< Count |
+    subst:lookup(N, Index, some(Label)), Proof = [label(Label)|Steps],
+    after_reference(Rest, Count, Index, Saved, Steps, Status).
+decode_reference(N, Rest, Count, Index, Saved, Proof, Status) :-
+    N > Count, N =< Count + Saved |
+    I := N - Count - 1, Proof = [recall(I)|Steps],
+    after_reference(Rest, Count, Index, Saved, Steps, Status).
+decode_reference(N, _, Count, _, Saved, _, Status) :- N > Count + Saved |
+    Status = error(compressed_reference_out_of_range).
+
+after_reference([90|Rest], Count, Index, Saved, Proof, Status) :- true |
+    Next := Saved + 1, Proof = [save|Steps],
+    decode(Rest, Count, Index, Next, 0, Steps, Status).
+after_reference([C|Rest], Count, Index, Saved, Proof, Status) :- C >= 9, C =< 13 |
+    after_reference(Rest, Count, Index, Saved, Proof, Status).
+after_reference([32|Rest], Count, Index, Saved, Proof, Status) :- true |
+    after_reference(Rest, Count, Index, Saved, Proof, Status).
+otherwise.
+after_reference(Rest, Count, Index, Saved, Proof, Status) :- true |
+    decode(Rest, Count, Index, Saved, 0, Proof, Status).
+
+verify_decoded(error(E), _, _, _, Result) :- true | Result = error(E).
+verify_decoded(ok, Proof, Goal, Context, Result) :- true |
+    verify(Proof, Goal, Context, Result).

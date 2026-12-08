@@ -1,0 +1,61 @@
+% eggmain.kl1 -- stdin: egglog-style commands in Prolog syntax.
+%   rewrite(L, R).       birewrite(L, R).      term(T).     union(A, B).
+%   run(N).              check(A, B).          extract(T).  stats.
+% Pattern variables are Prolog variables.
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In)), stdout(normal(Out))]),
+    egraph:new(E),
+    loop(In, [], E, Out).
+
+loop(In, Rules, E, Out) :- true | In = [getwt(R)|In1], item(R, In1, Rules, E, Out).
+
+item(normal(end_of_file), In, _, _, Out) :- true | In = [], Out = [fflush(_)].
+otherwise.
+item(normal(W), In, Rules, E, Out) :- true |
+    term:import(W, T, _, _), cmd(T, In, Rules, E, Out).
+
+cmd(s(rewrite,[L,R]), In, Rules, E, Out) :- true |
+    app(Rules, [rw(L,R)], Rules1), loop(In, Rules1, E, Out).
+cmd(s(birewrite,[L,R]), In, Rules, E, Out) :- true |
+    app(Rules, [rw(L,R),rw(R,L)], Rules1), loop(In, Rules1, E, Out).
+cmd(s(term,[T]), In, Rules, E, Out) :- true |
+    egraph:add_term(T, E, E1, _), egraph:rebuild(E1, E2), loop(In, Rules, E2, Out).
+cmd(s(union,[A,B]), In, Rules, E, Out) :- true |
+    egraph:add_term(A, E, E1, IA), egraph:add_term(B, E1, E2, IB),
+    egraph:union(IA, IB, E2, E3), egraph:rebuild(E3, E4), loop(In, Rules, E4, Out).
+cmd(s(run,[i(N)]), In, Rules, E, Out) :- true |
+    saturate(N, 0, Rules, E, E1, Its, Done),
+    text("run: ", Out, O1), term:int(Its, O1, O2), text(" iteration(s)", O2, O3),
+    saturated(Done, O3, O4), stats_line(E1, O4, O5), O5 = [nl|O6],
+    loop(In, Rules, E1, O6).
+cmd(s(check,[A,B]), In, Rules, E, Out) :- true |
+    egraph:same_class(A, B, E, E1, R),
+    text("check: ", Out, O1), bool(R, O1, O2), O2 = [nl|O3], loop(In, Rules, E1, O3).
+cmd(s(extract,[T]), In, Rules, E, Out) :- true |
+    egraph:extract(T, E, E1, Best),
+    text("extract: ", Out, O1), term:show(T, O1, O2), text("  =>  ", O2, O3),
+    term:show(Best, O3, O4), O4 = [nl|O5], loop(In, Rules, E1, O5).
+cmd(a(stats), In, Rules, E, Out) :- true |
+    text("stats:", Out, O1), stats_line(E, O1, O2), O2 = [nl|O3], loop(In, Rules, E, O3).
+
+% run at most Max iterations, stop early when nothing changes
+saturate(Max, I, _, E0, E, Its, Done) :- I >= Max | E = E0, Its = I, Done = no.
+saturate(Max, I, Rules, E0, E, Its, Done) :- I < Max |
+    egraph:step(Rules, E0, E1, Ch), I1 := I + 1,
+    sat_next(Ch, Max, I1, Rules, E1, E, Its, Done).
+sat_next(yes, Max, I, Rules, E1, E, Its, Done) :- true | saturate(Max, I, Rules, E1, E, Its, Done).
+sat_next(no, _, I, _, E1, E, Its, Done) :- true | E = E1, Its = I, Done = yes.
+
+saturated(yes, O0, O) :- true | text(" (saturated)", O0, O).
+saturated(no, O0, O) :- true | O0 = O.
+stats_line(E, O0, O) :- true |
+    egraph:stats(E, C, N),
+    text(" classes=", O0, O1), term:int(C, O1, O2), text(" nodes=", O2, O3), term:int(N, O3, O).
+bool(true, O0, O) :- true | text("true", O0, O).
+bool(false, O0, O) :- true | text("false", O0, O).
+
+app([], Y, Z) :- true | Z = Y.
+app([X|Xs], Y, Z) :- true | Z = [X|Z1], app(Xs, Y, Z1).
+text(S, O0, O) :- true | term:text(S, O0, O).

@@ -1,0 +1,173 @@
+% Runtime for the statically emitted kml_program entry clauses. Expression
+% operands in this module are entry labels. Each continuation runs only
+% after the preceding computation has returned its result and world.
+:- module kml_runtime.
+
+constant(V, _, S, Out, R) :- true | Out = S, R = ok(V).
+table_operation(Op, Args, Env, S, Out, Result) :- true |
+    eval_values(Args, Env, S, Next, Values),
+    resume(Values, table_apply(Op), Next, Out, Result).
+string_literal(Bytes, _, S, Out, Result) :- true |
+    Out = S, kml_string:literal(Bytes, Result).
+string_operation(Op, A, B, Env, S, Out, Result) :- true |
+    kml_program:entry(A, Env, S, Next, V),
+    resume(V, text_right(Op,B,Env), Next, Out, Result).
+exact_literal(Text, _, S, Out, Result) :- true |
+    Out = S, kml_integer:literal_value(Text, Result).
+exact_operation(Op, A, B, Env, S, Out, Result) :- true |
+    kml_program:entry(A, Env, S, Next, V),
+    resume(V, exact_right(Op,B,Env), Next, Out, Result).
+lookup(Name, Env, S, Out, R) :- true | Out = S, find_binding(Env, Name, R).
+make_closure(Name, Body, Env, S, Out, R) :- true |
+    Out = S, R = ok(compiled_closure(Name,Body,Env)).
+bind_recursive(Name, Param, Function, Body, Env, S, Out, R) :- true |
+    Closure = compiled_recursive(Name,Param,Function,Env),
+    kml_program:entry(Body, [binding(Name,Closure)|Env], S, Out, R).
+bind_value(Name, Expr, Body, Env, S, Out, R) :- true |
+    kml_program:entry(Expr, Env, S, Next, Value),
+    resume(Value, let_body(Name,Body,Env), Next, Out, R).
+sequence(Expr, Body, Env, S, Out, R) :- true |
+    kml_program:entry(Expr, Env, S, Next, Value),
+    resume(Value, eval_body(Body,Env), Next, Out, R).
+call(F, A, Env, S, Out, R) :- true |
+    kml_program:entry(F, Env, S, Next, Fn),
+    resume(Fn, argument(A,Env), Next, Out, R).
+construct(Tag, Exprs, Env, S, Out, R) :- true |
+    eval_values(Exprs, Env, S, Next, Values),
+    resume(Values, construct(Tag), Next, Out, R).
+branch(Expr, Arms, Env, S, Out, R) :- true |
+    kml_program:entry(Expr, Env, S, Next, Value),
+    resume(Value, select_arm(Arms,Env), Next, Out, R).
+allocate(Expr, Env, S, Out, R) :- true |
+    kml_program:entry(Expr, Env, S, Next, Value),
+    resume(Value, allocate, Next, Out, R).
+read_ref(Expr, Env, S, Out, R) :- true |
+    kml_program:entry(Expr, Env, S, Next, Value),
+    resume(Value, read_ref, Next, Out, R).
+write_ref(Ref, Expr, Env, S, Out, R) :- true |
+    kml_program:entry(Ref, Env, S, Next, Address),
+    resume(Address, assignment(Expr,Env), Next, Out, R).
+throw_value(Expr, Env, S, Out, R) :- true |
+    kml_program:entry(Expr, Env, S, Next, Value),
+    resume(Value, throwing, Next, Out, R).
+catch_value(Expr, Name, Handler, Env, S, Out, R) :- true |
+    kml_program:entry(Expr, Env, S, Next, Value),
+    handle_result(Value, Name, Handler, Env, Next, Out, R).
+invalid(Reason, _, S, Out, R) :- true | Out = S, R = error(Reason).
+
+find_binding([], Name, Result) :- true | Result = error(unbound(Name)).
+find_binding([binding(Name,V)|_], Name, Result) :- true | Result = ok(V).
+otherwise.
+find_binding([_|Rest], Name, Result) :- true | find_binding(Rest, Name, Result).
+
+resume(ok(V), K, S, Out, Result) :- true | continue(K, V, S, Out, Result).
+resume(exn(E), _, S, Out, Result) :- true | Out = S, Result = exn(E).
+resume(error(E), _, S, Out, Result) :- true | Out = S, Result = error(E).
+
+continue(table_apply(Op), Values, S, Out, Result) :- true |
+    Out = S, kml_table:operation(Op, Values, Result).
+continue(text_right(Op,B,Env), A, S, Out, Result) :- true |
+    kml_program:entry(B, Env, S, Next, V), resume(V, text_apply(Op,A), Next, Out, Result).
+continue(text_apply(Op,A), B, S, Out, Result) :- true |
+    Out = S, kml_string:operation(Op, A, B, Result).
+continue(exact_right(Op,B,Env), A, S, Out, Result) :- true |
+    kml_program:entry(B, Env, S, Next, V), resume(V, exact_apply(Op,A), Next, Out, Result).
+continue(exact_apply(Op,A), B, S, Out, Result) :- true |
+    Out = S, kml_integer:operation(Op, A, B, Result).
+continue(let_body(Name,Body,Env), V, S, Out, Result) :- true |
+    kml_program:entry(Body, [binding(Name,V)|Env], S, Out, Result).
+continue(eval_body(Body,Env), _, S, Out, Result) :- true |
+    kml_program:entry(Body, Env, S, Out, Result).
+continue(argument(Arg,Env), F, S, Out, Result) :- true |
+    kml_program:entry(Arg, Env, S, Next, V), resume(V, invoke(F), Next, Out, Result).
+continue(invoke(F), Arg, S, Out, Result) :- true | invoke(F, Arg, S, Out, Result).
+continue(construct(Tag), Values, S, Out, Result) :- true |
+    Out = S, Result = ok(data(Tag,Values)).
+continue(select_arm(Arms,Env), V, S, Out, Result) :- true |
+    select_arm(Arms, V, Env, S, Out, Result).
+continue(values_tail(Exprs,Env), V, S, Out, Result) :- true |
+    eval_values(Exprs, Env, S, Next, Tail),
+    resume(Tail, prepend(V), Next, Out, Result).
+continue(prepend(V), Tail, S, Out, Result) :- true | Out = S, Result = ok([V|Tail]).
+continue(allocate, V, store(N,Cells), Out, Result) :- true |
+    Next := N + 1, subst:bind(N, V, Cells, Updated),
+    Out = store(Next,Updated), Result = ok(location(N)).
+continue(read_ref, Ref, S, Out, Result) :- true |
+    Out = S, cell(Ref, S, Slot), read_cell(Slot, Result).
+continue(assignment(Expr,Env), Ref, S, Out, Result) :- true |
+    kml_program:entry(Expr, Env, S, Next, V), resume(V, write_ref(Ref), Next, Out, Result).
+continue(write_ref(Ref), V, S, Out, Result) :- true |
+    cell(Ref, S, Slot), write_cell(Slot, Ref, V, S, Out, Result).
+continue(throwing, V, S, Out, Result) :- true | Out = S, Result = exn(V).
+
+invoke(compiled_closure(Name,Body,Env), Arg, S, Out, Result) :- true |
+    kml_program:entry(Body, [binding(Name,Arg)|Env], S, Out, Result).
+invoke(compiled_recursive(Name,Param,Body,Env), Arg, S, Out, Result) :- true |
+    Rec = compiled_recursive(Name,Param,Body,Env),
+    kml_program:entry(Body, [binding(Param,Arg),binding(Name,Rec)|Env], S, Out, Result).
+otherwise.
+invoke(_, _, S, Out, Result) :- true | Out = S, Result = error(not_callable).
+
+eval_values([], _, S, Out, Result) :- true | Out = S, Result = ok([]).
+eval_values([Expr|Exprs], Env, S, Out, Result) :- true |
+    kml_program:entry(Expr, Env, S, Next, Value),
+    resume(Value, values_tail(Exprs,Env), Next, Out, Result).
+
+handle_result(exn(E), Name, Handler, Env, S, Out, Result) :- true |
+    kml_program:entry(Handler, [binding(Name,E)|Env], S, Out, Result).
+otherwise.
+handle_result(Value, _, _, _, S, Out, Result) :- true | Out = S, Result = Value.
+
+cell(location(N), store(Next,Cells), Slot) :- integer(N), N >= 0, N < Next |
+    subst:lookup(N, Cells, Slot).
+otherwise.
+cell(_, _, Slot) :- true | Slot = none.
+
+read_cell(some(V), Result) :- true | Result = ok(V).
+read_cell(none, Result) :- true | Result = error(invalid_reference).
+
+write_cell(some(_), location(N), V, store(Next,Cells), Out, Result) :- true |
+    subst:bind(N, V, Cells, Updated), Out = store(Next,Updated), Result = ok(unit).
+write_cell(none, _, _, S, Out, Result) :- true |
+    Out = S, Result = error(invalid_reference).
+
+select_arm([], _, _, S, Out, Result) :- true |
+    Out = S, Result = error(match_failure).
+select_arm([arm(Pat,Body)|Arms], V, Env, S, Out, Result) :- true |
+    match_pattern(Pat, V, Env, Match),
+    select_result(Match, Body, Arms, V, Env, S, Out, Result).
+
+select_result(found(Env), Body, _, _, _, S, Out, Result) :- true |
+    kml_program:entry(Body, Env, S, Out, Result).
+select_result(mismatch, _, Arms, V, Env, S, Out, Result) :- true |
+    select_arm(Arms, V, Env, S, Out, Result).
+
+match_pattern(wildcard, _, Env, Match) :- true | Match = found(Env).
+match_pattern(bind(Name), V, Env, Match) :- true | Match = found([binding(Name,V)|Env]).
+match_pattern(literal(X), V, Env, Match) :- compare(X,V,C), C =:= 0 |
+    Match = found(Env).
+match_pattern(text_literal(Pattern), text(Bytes), Env, Match) :- true |
+    match_text(Pattern, Bytes, Env, Match).
+match_pattern(exact_integer(Text), exact(Value), Env, Match) :- true |
+    kml_integer:parse(Text, Parsed), match_exact(Parsed, Value, Env, Match).
+match_pattern(ctor(Tag,Pats), data(Tag,Values), Env, Match) :- true |
+    match_fields(Pats, Values, Env, Match).
+otherwise.
+match_pattern(_, _, _, Match) :- true | Match = mismatch.
+
+match_text(Bytes, Bytes, Env, Match) :- true | Match = found(Env).
+otherwise.
+match_text(_, _, _, Match) :- true | Match = mismatch.
+
+match_exact(ok(Value), Value, Env, Match) :- true | Match = found(Env).
+otherwise.
+match_exact(_, _, _, Match) :- true | Match = mismatch.
+
+match_fields([], [], Env, Match) :- true | Match = found(Env).
+match_fields([P|Ps], [V|Vs], Env, Match) :- true |
+    match_pattern(P, V, Env, First), remaining_fields(First, Ps, Vs, Match).
+otherwise.
+match_fields(_, _, _, Match) :- true | Match = mismatch.
+
+remaining_fields(found(Env), Ps, Vs, Match) :- true | match_fields(Ps, Vs, Env, Match).
+remaining_fields(mismatch, _, _, Match) :- true | Match = mismatch.

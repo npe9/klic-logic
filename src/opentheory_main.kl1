@@ -1,0 +1,14 @@
+% Print parsed OpenTheory article tokens from stdin.
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In)),stdout(normal(Out)),stderr(normal(Err))]),
+    bytes(In, Bytes), opentheory_source:read(Bytes, Parsed), report(Parsed, Out, Err).
+
+bytes(In, Bytes) :- true | In = [getc(B)|Rest], byte(B, Rest, Bytes).
+byte(-1, Rest, Bytes) :- true | Rest = [], Bytes = [].
+byte(B, Rest, Bytes) :- B >= 0 | Bytes = [B|Tail], bytes(Rest, Tail).
+
+report(ok(Tokens), Out, Err) :- true | Err = [], Out = [puttq(article_tokens(Tokens)),nl,fflush(_)].
+report(error(E), Out, Err) :- true | Out = [], Err = [puttq(E),nl,fflush(Done)], stop(Done).
+stop(Done) :- wait(Done) | unix:exit(1).

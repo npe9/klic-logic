@@ -1,0 +1,192 @@
+% Elaborate the Lean0 subset of public MM0, in declaration order.
+:- module mm0_elaborate.
+
+read(Bytes, Out) :- true | mm0_source:headers(Bytes, Headers), begin(Headers, Out).
+begin(error(E), Out) :- true | Out = error(E).
+begin(ok(Stmts), Out) :- true | walk(Stmts, notation([40,41],[],[],[]), [], [], 0, Out).
+
+walk([], _, _, _, _, Out) :- true | Out = ok([]).
+walk([located(_,sort_header(Name,F))|Rest], Env, Sorts, Flags, N, Out) :- true |
+    Next := N + 1, walk(Rest, Env, [sort_id(Name,N)|Sorts], [entry(N,F)|Flags], Next, Tail),
+    mm0_binary:prepend(Tail, sort(Name,F), Out).
+walk([located(At,header(Name,Header))|Rest], Env, Sorts, Flags, N, Out) :- true |
+    elaborate(Header, Name, Env, Flags, Checked),
+    advance(Checked, At, Rest, Sorts, Flags, N, Out).
+walk([located(At,notation(Kind,Tokens))|Rest], Env, Sorts, Flags, N, Out) :- true |
+    directive(Kind, Tokens, Sorts, Env, Checked),
+    advance(Checked, At, Rest, Sorts, Flags, N, Out).
+
+advance(error(E), At, _, _, _, _, Out) :- true | Out = error(at(At,E)).
+advance(ok(skip,Env), _, Rest, Sorts, Flags, N, Out) :- true | walk(Rest, Env, Sorts, Flags, N, Out).
+advance(ok(emit(Decl),Env), _, Rest, Sorts, Flags, N, Out) :- true |
+    walk(Rest, Env, Sorts, Flags, N, Tail), mm0_binary:prepend(Tail, Decl, Out).
+
+elaborate(term(Args,Sort), Name, Env, _, Out) :- true |
+    arg_sorts(Args, S), publish(Env, Name, S, Sort, term(Name,S,Sort), Out).
+elaborate(definition(Args,Sort,Body), Name, Env, _, Out) :- true |
+    variables(Args, 0, Vars), arg_sorts(Args, S),
+    mm0_formula:read(Body, Vars, Env, Parsed), define(Parsed, Name, S, Sort, Env, Out).
+elaborate(rule(Kind,Args,Hyps,Goal), Name, Env, Flags, Out) :- true |
+    variables(Args, 0, Vars), arg_sorts(Args, Sorts),
+    provable(Goal, Vars, Env, Flags, C), hypotheses(Hyps, Vars, Env, Flags, H),
+    rule(C, H, Kind, Name, Sorts, Env, Out).
+
+arg_sorts([], Out) :- true | Out = [].
+arg_sorts([arg(_,S)|Rest], Out) :- true | Out = [S|Tail], arg_sorts(Rest, Tail).
+
+variables([], _, Out) :- true | Out = [].
+variables([arg(Name,Sort)|Rest], I, Out) :- true |
+    Out = [entry(Name,typed(Sort,var(I)))|Tail], Next := I + 1, variables(Rest, Next, Tail).
+
+publish(notation(D,T,L,I), Name, Args, Sort, Decl, Out) :- true |
+    mm0_formula:lookup(Name, T, Found), publish_term(Found, notation(D,T,L,I), Name, Args, Sort, Decl, Out).
+publish_term(some(_), _, Name, _, _, _, Out) :- true | Out = error(duplicate_term(Name)).
+publish_term(none, notation(D,T,L,I), Name, Args, Sort, Decl, Out) :- true |
+    Out = ok(emit(Decl),notation(D,[entry(Name,signature(Args,Sort))|T],L,I)).
+
+define(error(E), _, _, _, _, Out) :- true | Out = error(E).
+define(ok(typed(Sort,Body)), Name, Args, Sort, Env, Out) :- true |
+    publish(Env, Name, Args, Sort, definition(Name,Args,Sort,Body), Out).
+otherwise.
+define(ok(typed(Actual,_)), _, _, Sort, _, Out) :- true | Out = error(definition_sort_mismatch(Sort,Actual)).
+
+provable(Bytes, Vars, Env, Flags, Out) :- true |
+    mm0_formula:read(Bytes, Vars, Env, Parsed), proof_sort(Parsed, Flags, Out).
+proof_sort(error(E), _, Out) :- true | Out = error(E).
+proof_sort(ok(typed(S,E)), Flags, Out) :- true |
+    mm0_formula:lookup(S, Flags, Found), require_provable(Found, S, E, Out).
+require_provable(some(F), _, E, Out) :- (F / 4) mod 2 =:= 1 | Out = ok(E).
+otherwise.
+require_provable(_, Sort, _, Out) :- true | Out = error(nonprovable_formula(Sort)).
+
+hypotheses([], _, _, _, Out) :- true | Out = ok([]).
+hypotheses([H|Hs], Vars, Env, Flags, Out) :- true |
+    provable(H, Vars, Env, Flags, Parsed), hypotheses(Hs, Vars, Env, Flags, Tail),
+    prepend_hyp(Parsed, Tail, Out).
+prepend_hyp(error(E), _, Out) :- true | Out = error(E).
+prepend_hyp(ok(H), Tail, Out) :- true | mm0_binary:prepend(Tail, H, Out).
+
+rule(error(E), _, _, _, _, _, Out) :- true | Out = error(E).
+rule(ok(_), error(E), _, _, _, _, Out) :- true | Out = error(E).
+rule(ok(C), ok(H), K, Name, Args, Env, Out) :- true | Out = ok(emit(rule(K,Name,Args,H,C)),Env).
+
+directive(delimiter, Tokens, _, notation(D,T,L,I), Out) :- true |
+    delimiter_tokens(Tokens, D, Checked), delimiter_result(Checked, T, L, I, Out).
+directive(prefix, Tokens, _, Env, Out) :- true | operator(prefix, Tokens, Env, Out).
+directive(infixl, Tokens, _, Env, Out) :- true | operator(infixl, Tokens, Env, Out).
+directive(infixr, Tokens, _, Env, Out) :- true | operator(infixr, Tokens, Env, Out).
+directive(notation, [token(_,word(Name))|Rest], Sorts, Env, Out) :- true |
+    mm0_source:binders(Rest, [], [], Sorts, Parsed), mixfix(Parsed, Name, Sorts, Env, Out).
+otherwise.
+directive(_, _, _, _, Out) :- true | Out = error(invalid_notation_directive).
+
+delimiter_tokens([], D, Out) :- true | Out = ok(D).
+delimiter_tokens([token(_,math(Bytes))|Rest], D, Out) :- true |
+    % With no delimiters, tokenization splits only on whitespace.
+    mm0_formula:tokenize(Bytes, [], [], Words, []), delimiter_words(Words, D, Parsed),
+    more_delimiters(Parsed, Rest, Out).
+otherwise.
+delimiter_tokens(_, _, Out) :- true | Out = error(invalid_delimiter_declaration).
+
+more_delimiters(error(E), _, Out) :- true | Out = error(E).
+more_delimiters(ok(D), Rest, Out) :- true | delimiter_tokens(Rest, D, Out).
+delimiter_words([], D, Out) :- true | Out = ok(D).
+delimiter_words([[C]|Rest], D, Out) :- C < 128 | delimiter_words(Rest, [C|D], Out).
+otherwise.
+delimiter_words(_, _, Out) :- true | Out = error(unsupported_delimiter).
+
+delimiter_result(error(E), _, _, _, Out) :- true | Out = error(E).
+delimiter_result(ok(D), T, L, I, Out) :- true | Out = ok(skip,notation(D,T,L,I)).
+
+operator(Kind, [token(_,word(Name)),token(_,punct(58)),token(_,math(Symbol)),
+                token(_,word([112,114,101,99])),token(_,word(Text))], Env, Out) :- true |
+    precedence(Text, Prec), Env = notation(_,Terms,_,_),
+    mm0_formula:lookup(Name, Terms, Found), add_operator(Prec, Found, Kind, Name, Symbol, Env, Out).
+otherwise.
+operator(_, _, _, Out) :- true | Out = error(invalid_operator_declaration).
+
+precedence([109,97,120], Out) :- true | Out = ok(134217727).
+otherwise.
+precedence(Text, Out) :- true | decimal(Text, 0, Out).
+decimal([], N, Out) :- true | Out = ok(N).
+decimal([C|Rest], N, Out) :- C >= 48, C =< 57, N < 10000000 |
+    Next := 10 * N + C - 48, decimal(Rest, Next, Out).
+otherwise.
+decimal(_, _, Out) :- true | Out = error(invalid_precedence).
+
+add_operator(error(E), _, _, _, _, _, Out) :- true | Out = error(E).
+add_operator(ok(_), none, _, Name, _, _, Out) :- true | Out = error(unknown_notation_term(Name)).
+add_operator(ok(P), some(signature(Args,_)), prefix, Name, Symbol, notation(D,T,L,I), Out) :- true |
+    prefix_args(Args, 0, P, Lits), Out = ok(skip,notation(D,T,[entry(Symbol,leading(P,Name,Lits))|L],I)).
+add_operator(ok(P), some(signature([_,_],_)), infixl, Name, Symbol, notation(D,T,L,I), Out) :- P < 134217727 |
+    Q := P + 1, Out = ok(skip,notation(D,T,L,[entry(Symbol,operator(P,Q,Name))|I])).
+add_operator(ok(P), some(signature([_,_],_)), infixr, Name, Symbol, notation(D,T,L,I), Out) :- P < 134217727 |
+    Out = ok(skip,notation(D,T,L,[entry(Symbol,operator(P,P,Name))|I])).
+otherwise.
+add_operator(_, _, _, _, _, _, Out) :- true | Out = error(invalid_operator_arity_or_precedence).
+
+prefix_args([], _, _, Out) :- true | Out = [].
+prefix_args([_], I, P, Out) :- true | Out = [argument(I,P)].
+prefix_args([_,B|Bs], I, P, Out) :- true |
+    Out = [argument(I,134217727)|Tail], Next := I + 1, prefix_args([B|Bs], Next, P, Tail).
+
+mixfix(error(E), _, _, _, Out) :- true | Out = error(E).
+mixfix(ok(Args,[token(_,word(Sort)),token(_,punct(61))|Body]), Name, Sorts, Env, Out) :- true |
+    mm0_source:sort_id(Sort, Sorts, Id), arg_sorts(Args, S), Env = notation(_,Terms,_,_),
+    mm0_formula:lookup(Name, Terms, Found), mixfix_types(Found, Id, S, Args, Body, Name, Env, Out).
+otherwise.
+mixfix(_, _, _, _, Out) :- true | Out = error(invalid_mixfix_declaration).
+
+mixfix_types(some(signature(S,Id)), some(Id), S, Args, Body, Name, Env, Out) :- true |
+    variables(Args, 0, Vars), mm0_binary:length(Args, 0, Count),
+    mixfix_items(Body, Vars, Parsed), mixfix_lead(Parsed, Count, Name, Env, Out).
+otherwise.
+mixfix_types(_, _, _, _, _, _, _, Out) :- true | Out = error(invalid_mixfix_signature).
+
+mixfix_items([], _, Out) :- true | Out = ok([]).
+mixfix_items([token(_,punct(40)),token(_,math(Symbol)),token(_,punct(58)),
+              token(_,word(Text)),token(_,punct(41))|Rest], Vars, Out) :- true |
+    precedence(Text, P), mixfix_items(Rest, Vars, Tail), literal_item(P, Symbol, Tail, Out).
+mixfix_items([token(_,word(Name))|Rest], Vars, Out) :- true |
+    mm0_formula:lookup(Name, Vars, Found), mixfix_items(Rest, Vars, Tail), variable_item(Found, Tail, Out).
+otherwise.
+mixfix_items(_, _, Out) :- true | Out = error(invalid_mixfix_item).
+
+literal_item(error(E), _, _, Out) :- true | Out = error(E).
+literal_item(ok(P), S, Tail, Out) :- true | mm0_binary:prepend(Tail, symbol(S,P), Out).
+variable_item(some(typed(_,var(I))), Tail, Out) :- true | mm0_binary:prepend(Tail, variable(I), Out).
+variable_item(none, _, Out) :- true | Out = error(unknown_mixfix_variable).
+
+mixfix_lead(error(E), _, _, _, Out) :- true | Out = error(E).
+mixfix_lead(ok([symbol(S,P)|Items]), Count, Name, Env, Out) :- true |
+    mixfix_literals(Items, P, [], Count, Parsed),
+    mixfix_ready(Parsed, S, P, Name, Env, Out).
+otherwise.
+mixfix_lead(_, _, _, _, Out) :- true | Out = error(expected_mixfix_leading_literal).
+
+mixfix_literals([], _, Seen, Count, Out) :- true |
+    mm0_binary:length(Seen, 0, N), mixfix_count(N, Count, Out).
+mixfix_literals([symbol(S,_)|Rest], P, Seen, Count, Out) :- true |
+    mixfix_literals(Rest, P, Seen, Count, Tail), mm0_binary:prepend(Tail, literal(S), Out).
+mixfix_literals([variable(I)|Rest], P, Seen, Count, Out) :- true |
+    mm0_replay:member(I, Seen, Duplicate), argument_precedence(Rest, P, Prec),
+    mixfix_variable(Duplicate, Prec, I, Rest, P, Seen, Count, Out).
+
+mixfix_count(N, N, Out) :- true | Out = ok([]).
+otherwise.
+mixfix_count(_, _, Out) :- true | Out = error(incomplete_mixfix_arguments).
+
+argument_precedence([], P, Out) :- true | Out = ok(P).
+argument_precedence([variable(_)|_], _, Out) :- true | Out = ok(134217727).
+argument_precedence([symbol(_,P)|_], _, Out) :- P < 134217727 | Next := P + 1, Out = ok(Next).
+otherwise.
+argument_precedence(_, _, Out) :- true | Out = error(invalid_mixfix_precedence).
+
+mixfix_variable(true, _, _, _, _, _, _, Out) :- true | Out = error(duplicate_mixfix_argument).
+mixfix_variable(false, error(E), _, _, _, _, _, Out) :- true | Out = error(E).
+mixfix_variable(false, ok(Q), I, Rest, P, Seen, Count, Out) :- true |
+    mixfix_literals(Rest, P, [I|Seen], Count, Tail), mm0_binary:prepend(Tail, argument(I,Q), Out).
+
+mixfix_ready(error(E), _, _, _, _, Out) :- true | Out = error(E).
+mixfix_ready(ok(Lits), S, P, Name, notation(D,T,L,I), Out) :- true |
+    Out = ok(skip,notation(D,T,[entry(S,leading(P,Name,Lits))|L],I)).

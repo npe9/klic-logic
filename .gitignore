@@ -1,0 +1,9 @@
+/build/
+/atom.c
+/atom.h
+/funct.c
+/funct.h
+/klic.db
+/spike/mlstyle
+__pycache__/
+.DS_Store

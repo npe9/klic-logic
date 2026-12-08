@@ -1,0 +1,119 @@
+% Pattern-matrix exhaustiveness for checked KML. A complete finite head
+% column is specialized by constructor; an open or incomplete head column
+% requires the default (wildcard and binding) rows to cover the tail.
+:- module kml_coverage.
+
+covers(Cases, Type, Env, Covered) :- true |
+    matrix(Cases, Rows), exhaustive(Rows, [Type], Env, Covered).
+
+matrix([], Rows) :- true | Rows = [].
+matrix([arm(P,_)|Cases], Rows) :- true |
+    Rows = [[P]|Rest], matrix(Cases, Rest).
+
+exhaustive([], _, _, Covered) :- true | Covered = false.
+exhaustive([_|_], [], _, Covered) :- true | Covered = true.
+exhaustive([R|Rs], [T|Ts], Env, Covered) :- true |
+    shapes(T, Env, Heads),
+    all_seen(Heads, [R|Rs], Complete),
+    coverage_step(Complete, Heads, [R|Rs], Ts, Env, Covered).
+
+all_seen([], _, Complete) :- true | Complete = false.
+all_seen([H|Hs], Rows, Complete) :- true |
+    seen(H, Rows, Match),
+    seen_next(Match, Hs, Rows, Complete).
+
+seen_next(false, _, _, Complete) :- true | Complete = false.
+seen_next(true, [], _, Complete) :- true | Complete = true.
+seen_next(true, [H|Hs], Rows, Complete) :- true | all_seen([H|Hs], Rows, Complete).
+
+seen(_, [], Result) :- true | Result = false.
+seen(shape(ctor(Tag),_), [[ctor(Tag,_)|_]|_], Result) :- true | Result = true.
+seen(shape(literal(V),_), [[literal(V)|_]|_], Result) :- true | Result = true.
+otherwise.
+seen(H, [_|Rs], Result) :- true | seen(H, Rs, Result).
+
+coverage_step(false, _, Rows, Ts, Env, Covered) :- true |
+    default_rows(Rows, Default), exhaustive(Default, Ts, Env, Covered).
+coverage_step(true, Heads, Rows, Ts, Env, Covered) :- true |
+    check_shapes(Heads, Rows, Ts, Env, Covered).
+
+default_rows([], Out) :- true | Out = [].
+default_rows([[P|Ps]|Rest], Out) :- true |
+    fallback(P, IsDefault), default_row(IsDefault, Ps, Out, Tail),
+    default_rows(Rest, Tail).
+
+fallback(wildcard, IsDefault) :- true | IsDefault = true.
+fallback(bind(_), IsDefault) :- true | IsDefault = true.
+otherwise.
+fallback(_, IsDefault) :- true | IsDefault = false.
+
+default_row(true, Ps, Out, Tail) :- true | Out = [Ps|Tail].
+default_row(false, _, Out, Tail) :- true | Out = Tail.
+
+check_shapes([], _, _, _, Covered) :- true | Covered = true.
+check_shapes([shape(H,Fields)|Rest], Rows, Ts, Env, Covered) :- true |
+    specialize(Rows, H, Fields, Branch),
+    datalog:add_specs(Fields, Ts, Types),
+    exhaustive(Branch, Types, Env, This),
+    check_rest(This, Rest, Rows, Ts, Env, Covered).
+
+check_rest(false, _, _, _, _, Covered) :- true | Covered = false.
+check_rest(true, Hs, Rows, Ts, Env, Covered) :- true |
+    check_shapes(Hs, Rows, Ts, Env, Covered).
+
+specialize([], _, _, Out) :- true | Out = [].
+specialize([[P|Ps]|Rows], H, Fields, Out) :- true |
+    specialize_head(P, H, Fields, Ps, Out, Rest),
+    specialize(Rows, H, Fields, Rest).
+
+specialize_head(ctor(Tag,Args), ctor(Tag), _, Ps, Out, Rest) :- true |
+    datalog:add_specs(Args, Ps, Local), Out = [Local|Rest].
+specialize_head(literal(V), literal(V), _, Ps, Out, Rest) :- true |
+    Out = [Ps|Rest].
+otherwise.
+specialize_head(P, _, Fields, Ps, Out, Rest) :- true |
+    fallback(P, IsDefault), specialized_default(IsDefault, Fields, Ps, Out, Rest).
+
+specialized_default(false, _, _, Out, Rest) :- true | Out = Rest.
+specialized_default(true, Fields, Ps, Out, Rest) :- true |
+    wildcards(Fields, Ps, Row), Out = [Row|Rest].
+
+wildcards([], Tail, Out) :- true | Out = Tail.
+wildcards([_|Fs], Tail, Out) :- true |
+    Out = [wildcard|Rest], wildcards(Fs, Tail, Rest).
+
+shapes(a(bool), _, Out) :- true | Out = [shape(literal(true),[]),shape(literal(false),[])].
+shapes(a(unit), _, Out) :- true | Out = [shape(literal(unit),[])].
+shapes(a(exception), _, Out) :- true | Out = [].
+otherwise.
+shapes(Type, Env, Out) :- true |
+    family(Type, Key), family_shapes(Key, Env, Out).
+
+family(a(Name), Key) :- true | Key = nominal(Name,[]).
+family(s(Name,Args), Key) :- true | Key = nominal(Name,Args).
+family(v(_), Key) :- true | Key = open.
+
+family_shapes(open, _, Out) :- true | Out = [].
+family_shapes(nominal(Name,Args), Env, Out) :- true | constructors(Env, Name, Args, Out).
+
+constructors([], _, _, Out) :- true | Out = [].
+constructors([ctor_binding(Tag,IDs,Fields,T)|Env], Name, Args, Out) :- true |
+    family(T, Family), type_member(Family, Name, Matching),
+    shape_row(Matching, Tag, IDs, Args, Fields, Out, Rest),
+    constructors(Env, Name, Args, Rest).
+constructors([binding(_,_)|Env], Name, Args, Out) :- true |
+    constructors(Env, Name, Args, Out).
+
+type_member(nominal(Name,_), Name, Matching) :- true | Matching = true.
+otherwise.
+type_member(_, _, Matching) :- true | Matching = false.
+
+shape_row(false, _, _, _, _, Out, Rest) :- true | Out = Rest.
+shape_row(true, Tag, IDs, Args, Fields, Out, Rest) :- true |
+    parameter_map(IDs, Args, [], Map),
+    kml_type:rename_types(Fields, Map, Types),
+    Out = [shape(ctor(Tag),Types)|Rest].
+
+parameter_map([], [], Map, Out) :- true | Out = Map.
+parameter_map([ID|IDs], [T|Ts], Map, Out) :- true |
+    subst:bind(ID, T, Map, Next), parameter_map(IDs, Ts, Next, Out).

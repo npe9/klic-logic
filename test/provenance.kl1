@@ -1,0 +1,31 @@
+:- module main.
+
+main :- true |
+    Facts = [f(edge,[a(a),a(b)]),f(edge,[a(b),a(c)])],
+    Direct = rule(s(path,[v(0),v(1)]),[s(edge,[v(0),v(1)])],[],[],2),
+    Indirect = rule(s(path,[v(0),v(2)]),
+                    [s(path,[v(0),v(1)]),s(edge,[v(1),v(2)])],[],[],3),
+    Rules = [Direct,Indirect], Query = f(path,[a(a),a(c)]),
+    datalog:trace_positive(Facts, Rules, Produced),
+    verify(Produced, Facts, Rules, Query).
+
+verify(ok(Trace), Facts, Rules, Query) :- true |
+    datalog_replay:check(Facts, Rules, Trace, Query, Good),
+    datalog_replay:check(Facts, Rules, [], Query, Missing),
+    datalog_replay:check(Facts, Rules, [step(0,Query,[f(edge,[a(a),a(b)])])],
+                         Query, BadBinding),
+    datalog_replay:check(Facts, Rules, [step(0,Query,[f(edge,[a(a),a(c)])])],
+                         Query, BadPremise),
+    datalog_replay:check(Facts, Rules, [step(9,Query,[])], Query, BadID),
+    report(Good, Missing, BadBinding, BadPremise, BadID).
+otherwise.
+verify(_, _, _, _) :- true | report(error, error, error, error, error).
+
+report(accept, reject(query_missing), reject(invalid_step(0,_)),
+       reject(invalid_step(0,_)), reject(invalid_step(9,_))) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("ok   datalog-provenance", Out, [nl,fflush(_)]).
+otherwise.
+report(_, _, _, _, _) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("FAIL datalog-provenance", Out, [nl,fflush(_)]).

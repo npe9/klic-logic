@@ -1,0 +1,20 @@
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In)), stdout(normal(Out))]),
+    In = [gett(Name)],
+    kml_cases:expression(Name, Expr, _),
+    wrap_request(Name, Expr, Request),
+    Out = [puttq(Request),putc(46),nl,fflush(_)].
+
+wrap_request(checked_refs, Expr, Out) :- true | Out = checked(Expr).
+wrap_request(checked_exceptions, Expr, Out) :- true | Out = checked(Expr).
+wrap_request(checked_datatypes, Expr, Out) :- true |
+    Out = checked([datatype(list,1,[constructor(nil,[]),
+                                   constructor(cons,[v(0),s(list,[v(0)])])])],Expr).
+wrap_request(checked_exact, Expr, Out) :- true | Out = checked(Expr).
+wrap_request(checked_exact_patterns, Expr, Out) :- true | Out = checked(Expr).
+wrap_request(checked_strings, Expr, Out) :- true | Out = checked(Expr).
+wrap_request(checked_tables, Expr, Out) :- true | Out = checked(Expr).
+otherwise.
+wrap_request(_, Expr, Out) :- true | Out = Expr.

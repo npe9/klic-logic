@@ -1,0 +1,28 @@
+:- module main.
+
+main :- true |
+    Facts = [f(seed,[a(a)]), f(seed,[a(a)])],
+    Rules = [rule(s(lower,[v(0)]),[s(seed,[v(0)])],[],[],1),
+             rule(s(upper,[v(0)]),[s(seed,[v(0)])],[s(lower,[a(b)])],[],1)],
+    datalog:evaluate_bounded(Facts, Rules, 0, InvalidLimit),
+    datalog:evaluate_bounded(Facts, Rules, 1, Exhausted),
+    datalog:evaluate_bounded(Facts, Rules, 2, Exact),
+    datalog:evaluate_bounded(Facts, [rule(a(p),[],[a(p)],[],0)], 2, Cycle),
+    datalog:evaluate_bounded(Facts, [rule(a(q),[a(absent)],[],[],0)], 1, Immediate),
+    check(InvalidLimit, Exhausted, Exact, Cycle, Immediate).
+
+check(error(invalid_round_limit), error(rule_round_limit_exceeded),
+      ok(Exact), error(unstratifiable), ok(Immediate)) :- true |
+    datalog:relation(Exact, upper, Upper),
+    datalog:relation(Immediate, seed, Seed),
+    report(Upper, Seed).
+otherwise.
+check(_, _, _, _, _) :- true | report([], []).
+
+report([f(upper,[a(a)])], [f(seed,[a(a)])]) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("ok   datalog-bounded", Out, [nl,fflush(_)]).
+otherwise.
+report(_, _) :- true |
+    klicio:klicio([stdout(normal(Out))]),
+    term:text("FAIL datalog-bounded", Out, [nl,fflush(_)]).

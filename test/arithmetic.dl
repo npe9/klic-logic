@@ -1,0 +1,17 @@
+value(-7).
+value(7).
+value(word).
+value(268435456).
+value(268435455).
+value(-268435455).
+
+quotient(X) :- value(X), X // 3 =:= -2.
+negative_remainder(X) :- value(X), rem(X, 3) =:= -1.
+positive_remainder(X) :- value(X), rem(X, -3) =:= 1.
+nested(X) :- value(X), (X + 2) * 3 - 1 > 20.
+boundary(X) :- value(X), X * 1 =:= 268435455.
+addition_overflow(X) :- value(X), X + 1 > 268435454.
+subtraction_overflow(X) :- value(X), X - 1 < -268435454.
+product_overflow(X) :- value(X), X * 268435455 =\= 0.
+divide_by_zero(X) :- value(X), X // 0 =\= 0.
+remainder_by_zero(X) :- value(X), rem(X, 0) =\= 0.

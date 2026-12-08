@@ -1,0 +1,10 @@
+# Lean0 self-test certificate
+
+The fixtures come from Lean0 revision `cdd92e63a8986c6f0860113a5ee90095bdc58441`. The `mm0kit` example `selftest` reads `spec/lean.mm0` and emits the public MM0 statement stream and its MMB certificate. Lean0's mm0kit is licensed under Apache-2.0.
+
+For offline generation, a temporary copy of mm0kit used the cached num-bigint 0.4.6 and Rust's standard hash maps and hasher. The upstream example, specification, and certificate encoding were used as supplied. The regression test pins the uncompressed certificate hash and checks the binary proof stream.
+
+Uncompressed SHA-256 values
+
+- MMB certificate: `56b8e3f19420ab955ad8fa4f31eb426c670208e5e7462b220e6754237ac0b6b5`
+- Companion MM0: `04a9e3652778fb48764b2c7a1d30eb3154afdc65716cfdfb305a346cf23ef6b0`

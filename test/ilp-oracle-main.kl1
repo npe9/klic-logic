@@ -1,0 +1,8 @@
+:- module main.
+
+main :- true |
+    klicio:klicio([stdin(normal(In)),stdout(normal(Out))]),
+    In = [gett(Task)], learn(Task, Result), Out = [puttq(Result),nl,fflush(_)].
+
+learn(task(Facts,Rules,Positive,Negative,Bias,Budget), Result) :- true |
+    ilp:learn(Facts, Rules, Positive, Negative, Bias, Budget, Result).

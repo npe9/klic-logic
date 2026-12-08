@@ -1,0 +1,10 @@
+run: 3 iteration(s) classes=3 nodes=10
+extract: plus(times(x,1),0)  =>  x
+check: true
+check: false
+run: 3 iteration(s) classes=11 nodes=26
+check: true
+stats: classes=11 nodes=26
+check: false
+check: true
+extract: g(f(b))  =>  g(f(a))

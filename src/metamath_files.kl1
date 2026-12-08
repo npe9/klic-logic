@@ -1,0 +1,93 @@
+% File adapter for the Metamath verifier. Relative include names are
+% resolved from the root database directory (cwd for a database on stdin).
+% Keep the spelling of the path as the inclusion key, as allowed by MM.
+:- module metamath_files.
+
+stdin(In, Result) :- true |
+    read_bytes(In, Bytes), metamath_source:read(Bytes, Parsed),
+    root(Parsed, stdin, [], [], Result).
+
+file(Name, Result) :- string(Name,_,8) |
+    kml_string:native_bytes(Name, Path), parent_path(Path, Directory),
+    load(Path, Parsed), root(Parsed, Path, Directory, [Path], Result).
+
+root(error(E), File, _, _, Result) :- true | Result = error(in_file(File,E)).
+root(ok(Statements), File, Directory, Seen, Result) :- true |
+    expand(Statements, File, Directory, [], _, Seen, _, Output, [], Status),
+    checked(Status, Output, Result).
+
+checked(error(E), _, Result) :- true | Result = error(E).
+checked(ok, Output, Result) :- true | metamath_db:verify_source(ok(Output), Result).
+
+expand([], _, _, Depth, Final, Seen, Done, Out, Tail, Status) :- true |
+    Final = Depth, Done = Seen, Out = Tail, Status = ok.
+expand([at(At,include(Name))|Rest], File, Directory, [], Final, Seen, Done, Out, Tail, Status) :- true |
+    resolve_name(Name, Directory, Path), visited(Path, Seen, Found),
+    include_file(Found, Path, Directory, Seen, More, EndDepth, Out, MoreOutput, Loaded),
+    include_rest(Loaded, File, At, Rest, Directory, EndDepth, Final, More, Done, MoreOutput, Tail, Status).
+expand([at(At,include(_))|_], File, _, [_|_], _, _, _, _, _, Status) :- true |
+    Status = error(source(location(File,At),scoped_include)).
+expand([at(At,close)|_], File, _, [], _, _, _, _, _, Status) :- true |
+    Status = error(source(location(File,At),unexpected_scope_end)).
+otherwise.
+expand([at(At,Statement)|Rest], File, Directory, Depth, Final, Seen, Done, Out, Tail, Status) :- true |
+    scope_depth(Statement, Depth, Next),
+    Out = [at(location(File,At),Statement)|MoreOutput],
+    expand(Rest, File, Directory, Next, Final, Seen, Done, MoreOutput, Tail, Status).
+
+scope_depth(open, Depth, Out) :- true | Out = [scope|Depth].
+scope_depth(close, [_|Depth], Out) :- true | Out = Depth.
+otherwise.
+scope_depth(_, Depth, Out) :- true | Out = Depth.
+
+include_file(true, _, _, Seen, Done, Depth, Out, Tail, Status) :- true |
+    Done = Seen, Depth = [], Out = Tail, Status = ok.
+include_file(false, Path, Directory, Seen, Done, Depth, Out, Tail, Status) :- true |
+    load(Path, Parsed), expand_file(Parsed, Path, Directory, [Path|Seen], Done, Depth, Out, Tail, Status).
+
+expand_file(error(E), Path, _, _, _, _, _, _, Status) :- true | Status = error(in_file(Path,E)).
+expand_file(ok(Statements), Path, Directory, Seen, Done, Depth, Out, Tail, Status) :- true |
+    expand(Statements, Path, Directory, [], Depth, Seen, Done, Out, Tail, Status).
+
+include_rest(error(E), File, At, _, _, _, _, _, _, _, _, Status) :- true |
+    Status = error(source(location(File,At),E)).
+include_rest(ok, File, _, Rest, Directory, Depth, Final, Seen, Done, Out, Tail, Status) :- true |
+    expand(Rest, File, Directory, Depth, Final, Seen, Done, Out, Tail, Status).
+
+visited(_, [], Found) :- true | Found = false.
+visited(Path, [Path|_], Found) :- true | Found = true.
+otherwise.
+visited(Path, [_|Rest], Found) :- true | visited(Path, Rest, Found).
+
+resolve_name([47|Rest], _, Path) :- true | Path = [47|Rest].
+otherwise.
+resolve_name(Name, Directory, Path) :- true | append(Directory, Name, Path).
+
+% Keep the trailing slash so joining a leaf also works for the root dir.
+parent_path(Path, Directory) :- true |
+    reverse(Path, [], Rev), drop_leaf(Rev, Parent), reverse(Parent, [], Directory).
+
+drop_leaf([], Parent) :- true | Parent = [].
+drop_leaf([47|Rest], Parent) :- true | Parent = [47|Rest].
+otherwise.
+drop_leaf([_|Rest], Parent) :- true | drop_leaf(Rest, Parent).
+
+load(Path, Parsed) :- true |
+    generic:new(string, Name, Path, 8),
+    klicio:klicio([read_open(Name,Opened)]), read_opened(Opened, Parsed).
+
+read_opened(normal(In), Parsed) :- true |
+    read_bytes(In, Bytes), metamath_source:read(Bytes, Parsed).
+otherwise.
+read_opened(_, Parsed) :- true | Parsed = error(cannot_open_database).
+
+read_bytes(In, Bytes) :- true | In = [getc(Byte)|Rest], read_byte(Byte, Rest, Bytes).
+read_byte(-1, Rest, Bytes) :- true | Rest = [], Bytes = [].
+read_byte(Byte, Rest, Bytes) :- Byte >= 0 |
+    Bytes = [Byte|Tail], read_bytes(Rest, Tail).
+
+append([], Tail, Out) :- true | Out = Tail.
+append([X|Xs], Tail, Out) :- true | Out = [X|Rest], append(Xs, Tail, Rest).
+
+reverse([], Acc, Out) :- true | Out = Acc.
+reverse([X|Xs], Acc, Out) :- true | reverse(Xs, [X|Acc], Out).
